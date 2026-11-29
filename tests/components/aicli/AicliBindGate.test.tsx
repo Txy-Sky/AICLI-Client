@@ -105,7 +105,7 @@ describe("AicliBindGate — not bound (section 0.4 copy)", () => {
     ).toHaveAttribute("type", "password");
     expect(
       screen.getByText(
-        "在网页「安全与访问」的「访问令牌」中创建，「权限」里的「个人」请点「全选」。令牌只显示一次，请妥善保存；绑定其他设备时需要粘贴同一个令牌。",
+        "在网页「安全与访问」的「访问令牌」中创建，「权限」里的「个人」请点「全选」，「过期时间」建议选「1 年」，免得频繁重新绑定。令牌只显示一次，请妥善保存；绑定其他设备时需要粘贴同一个令牌。",
       ),
     ).toBeInTheDocument();
     expect(

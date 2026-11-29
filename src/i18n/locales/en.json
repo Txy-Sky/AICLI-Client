@@ -3173,7 +3173,7 @@
     "bind": {
       "title": "System access token",
       "placeholder": "Paste your system access token (not an API key starting with sk-)",
-      "description": "Create it under Security & Access → Access tokens on the website, and click Select all for Personal under Permissions. The token is shown only once, so keep it safe; paste the same token when binding other devices.",
+      "description": "Create it under Security & Access → Access tokens on the website, and click Select all for Personal under Permissions. Choose 1 year under Expiration so you don't have to bind again often. The token is shown only once, so keep it safe; paste the same token when binding other devices.",
       "warning": "Once the token expires or is revoked it stops working immediately; every bound device then needs a new token.",
       "skKeyError": "This is an API key. Paste the system access token from Security & Access → Access token on the website.",
       "openWeb": "Open the website to get a token",
