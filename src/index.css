@@ -621,3 +621,21 @@ input[type="password"]::-ms-clear {
     width: 368px;
   }
 }
+
+.model-plans-container {
+  container-type: inline-size;
+}
+
+@container (min-width: 720px) {
+  .model-plans-layout {
+    grid-template-columns: 13rem minmax(0, 1fr);
+  }
+
+  .model-plans-sidebar {
+    display: flex;
+  }
+
+  .model-plans-select {
+    display: none;
+  }
+}

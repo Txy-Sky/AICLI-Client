@@ -17,6 +17,10 @@ import type {
   AicliPrivacySummary,
   AicliProbe,
   AicliProfile,
+  AicliProfileChange,
+  AicliProfileChangePreview,
+  AicliProfileClientSync,
+  AicliProfileCommit,
   AicliProfileScope,
   AicliProfilesView,
   AicliRequestBill,
@@ -91,6 +95,20 @@ export const aicliApi = {
 
   // ---- 配置集 ----
   getProfiles: (): Promise<AicliProfilesView> => invoke("aicli_get_profiles"),
+
+  previewProfileChange: (
+    change: AicliProfileChange,
+  ): Promise<AicliProfileChangePreview> =>
+    invoke("aicli_preview_profile_change", { change }),
+
+  commitProfileChange: (
+    change: AicliProfileChange,
+    version: string,
+  ): Promise<AicliProfileCommit> =>
+    invoke("aicli_commit_profile_change", { change, version }),
+
+  retryProfileClient: (app: string): Promise<AicliProfileClientSync> =>
+    invoke("aicli_retry_profile_client", { app }),
 
   saveProfile: (profile: AicliProfile): Promise<AicliProfile> =>
     invoke("aicli_save_profile", { profile }),

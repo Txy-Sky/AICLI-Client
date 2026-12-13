@@ -19,8 +19,8 @@ interface NamedProfile {
 }
 
 /**
- * 配置集显示名：系统预设按语言翻译，用户配置集用自己的名称；
- * 没有配置集对象时（还没取到）按 id 推断，预设同样翻译。
+ * 模型方案显示名：系统预设按语言翻译，用户方案用自己的名称；
+ * 尚未加载方案对象时按 id 推断，预设同样翻译。
  */
 export function aicliProfileName(
   t: TFunction,
@@ -32,7 +32,7 @@ export function aicliProfileName(
   return profile?.name?.trim() || id;
 }
 
-/** 系统预设的一句话说明；用户配置集没有。 */
+/** 系统预设的一句话说明；自定义方案没有。 */
 export function aicliPresetDescription(
   t: TFunction,
   id: string | null | undefined,

@@ -6,7 +6,7 @@ import type {
 } from "@/types/aicli";
 
 /**
- * 配置集编辑的纯逻辑。冲突判定与后端 `aicli::profiles::validate` 一致：模型在已选
+ * 模型方案编辑的纯逻辑。冲突判定与后端 `aicli::profiles::validate` 一致：模型在已选
  * 分组中出现多于一次、没有绑定（选来源或起别名）、没有确认、没有排除，就是未解决
  * 的冲突，保存会被后端拒绝（unresolved_conflicts）。
  */
@@ -56,7 +56,11 @@ export function previewModels(
     if (sourceGroups.length === 0) continue;
     const binding = body.model_bindings.find((item) => item.model === model);
     let status: AicliPreviewStatus;
-    if (body.excluded_models.includes(model)) status = "excluded";
+    if (
+      body.excluded_models.includes(model) ||
+      (body.included_models && !body.included_models.includes(model))
+    )
+      status = "excluded";
     else if (binding) status = "bound";
     else if (sourceGroups.length === 1) status = "single";
     else if (body.resolved_conflicts.includes(model)) status = "confirmed";
@@ -234,7 +238,7 @@ export function moveGroup(
   return { ...body, selected_groups: groups };
 }
 
-/** 新建配置集的 id（本机唯一即可；后端只要求非空）。 */
+/** 新建方案的 id（本机唯一即可；后端只要求非空）。 */
 export function newProfileId(existing: string[], now = Date.now()): string {
   let id = `user-${now.toString(36)}`;
   let n = 1;
@@ -242,7 +246,6 @@ export function newProfileId(existing: string[], now = Date.now()): string {
   return id;
 }
 
-/** 从系统预设新建：复制预设内容为 system_copy，revision 0。 */
 /**
  * 从预设新建：复制即确认预设的分组顺序（与后端 `ProfileStore::copy_preset` 一致），
  * 预设里来自多个分组的模型记为「按分组顺序」，不再逐个显示为未处理的冲突。
@@ -256,6 +259,7 @@ export function copyPreset(
 ): AicliProfile {
   const body: AicliProfileBody = {
     ...preset.body,
+    included_models: [...selectedModelIds(preset.body, catalog)],
     selected_groups: [...preset.body.selected_groups],
     model_bindings: preset.body.model_bindings.map((item) => ({ ...item })),
     resolved_conflicts: [...preset.body.resolved_conflicts],
@@ -271,7 +275,7 @@ export function copyPreset(
   };
 }
 
-/** 「查看差异」：预设的模型表与对照配置集相比，多出与缺少的公开模型名。 */
+/** 「查看差异」：预设的模型表与对照方案相比，多出与缺少的公开模型名。 */
 export function diffModelLists(
   preset: string[],
   other: string[],
@@ -385,4 +389,60 @@ export function moveGroupBefore(
   const to = body.selected_groups.indexOf(before);
   if (from < 0 || to < 0 || from <= to) return body;
   return moveGroup(body, from, to);
+}
+
+export function selectedModelIds(
+  body: AicliProfileBody,
+  catalog?: AicliCatalog | null,
+): string[] {
+  return (
+    body.included_models ??
+    Object.entries(catalog?.models ?? {})
+      .filter(
+        ([id, model]) =>
+          !body.excluded_models.includes(id) &&
+          model.groups.some((g) => body.selected_groups.includes(g)),
+      )
+      .map(([id]) => id)
+  );
+}
+
+export function pendingModelIds(
+  body: AicliProfileBody,
+  catalog?: AicliCatalog | null,
+): string[] {
+  if (body.included_models === undefined) return [];
+  const decided = new Set([...body.included_models, ...body.excluded_models]);
+  return Object.entries(catalog?.models ?? {})
+    .flatMap(([id, model]) =>
+      !decided.has(id) &&
+      model.groups.some((g) => body.selected_groups.includes(g))
+        ? [id]
+        : [],
+    )
+    .sort();
+}
+
+export function setModelSelection(
+  body: AicliProfileBody,
+  catalog: AicliCatalog | null | undefined,
+  ids: string[],
+  enabled: boolean,
+): AicliProfileBody {
+  const included = new Set(selectedModelIds(body, catalog));
+  const excluded = new Set(body.excluded_models);
+  for (const id of ids) {
+    if (enabled) {
+      included.add(id);
+      excluded.delete(id);
+    } else {
+      included.delete(id);
+      excluded.add(id);
+    }
+  }
+  return {
+    ...body,
+    included_models: [...included].sort(),
+    excluded_models: [...excluded].sort(),
+  };
 }

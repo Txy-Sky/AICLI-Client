@@ -11,7 +11,7 @@ import { AicliOverviewPanel } from "./AicliOverviewPanel";
 import { AicliProfilesPanel } from "./profiles/AicliProfilesPanel";
 
 interface AicliHomeProps {
-  /** 「管理配置集」入口；不传时在首页内打开配置集管理（F-05）。 */
+  /** 打开模型方案管理；不传时在首页内打开（F-05）。 */
   onOpenProfiles?: () => void;
   /** 隐私状态的「查看」入口（F-09 隐私脱敏页）。 */
   onOpenPrivacy?: () => void;
@@ -23,7 +23,7 @@ interface AicliHomeProps {
 
 /**
  * 首页（F-03；2026-11 改版，设计稿画板 1）：AICLI 账户面板——额度、服务端每日消耗、
- * 请求链路（客户端 → 本地代理 → 隐私 → 线路 → 配置集 → 账户）和顶部异常提示。
+ * 请求链路（客户端 → 本地代理 → 隐私 → 线路 → 模型方案 → 账户）和顶部异常提示。
  * 本机统计不再接在下面，是侧栏单独的「用量」页（负责人 2026-11-12 同意改 F-03/F-10 的口径）。
  * 未绑定时不会进到这里：绑定由 AicliBindGate 的对话框完成（F-07）。
  *

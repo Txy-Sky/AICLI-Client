@@ -406,7 +406,7 @@ function BulkTakeover({
             </DialogTitle>
             <DialogDescription>{t("aicli.clients.bulkBody")}</DialogDescription>
           </DialogHeader>
-          {/* 正文（2026-11 改版，设计稿画板 22）：一行一个客户端和它将用的配置集 */}
+          {/* 正文（2026-11 改版，设计稿画板 22）：一行一个客户端和它将用的模型方案 */}
           <div className="flex flex-col gap-3 px-6 pb-2">
             <ul
               data-testid="aicli-bulk-apps"

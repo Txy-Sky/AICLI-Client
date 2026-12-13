@@ -66,3 +66,12 @@ export function useUnsavedChangesTracker(enabled = true) {
     onClickCapture,
   };
 }
+
+/** Register state-driven editors without treating searches or preview controls as edits. */
+export function registerUnsavedChanges() {
+  const token = {};
+  dirtyEditors.add(token);
+  return () => {
+    dirtyEditors.delete(token);
+  };
+}

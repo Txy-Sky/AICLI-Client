@@ -75,6 +75,12 @@ pub enum AliasError {
 
 fn read_map(db: &Database) -> Result<BTreeMap<String, String>, AliasError> {
     let conn = db.conn.lock().map_err(|_| AliasError::Database)?;
+    read_map_in(&conn)
+}
+
+pub(crate) fn read_map_in(
+    conn: &rusqlite::Connection,
+) -> Result<BTreeMap<String, String>, AliasError> {
     let body: Option<String> = conn
         .query_row(
             "SELECT body_json FROM aicli_cache WHERE kind=?1",

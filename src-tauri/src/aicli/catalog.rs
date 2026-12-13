@@ -60,7 +60,16 @@ impl Catalog {
         let Some(pricing) = cache.read("pricing")? else {
             return Ok(None);
         };
-        Self::from_snapshots(&groups.value, &pricing.value).map(Some)
+        let mut pricing = pricing.value;
+        if let Some(auto) = cache.read("auto_groups")? {
+            if let Some(order) = auto.value.pointer("/data/groups") {
+                pricing
+                    .as_object_mut()
+                    .ok_or(NewApiError::InvalidResponse)?
+                    .insert("auto_groups".into(), order.clone());
+            }
+        }
+        Self::from_snapshots(&groups.value, &pricing).map(Some)
     }
 
     pub fn from_snapshots(groups: &Value, pricing: &Value) -> Result<Self, NewApiError> {

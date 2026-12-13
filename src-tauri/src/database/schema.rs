@@ -667,6 +667,20 @@ impl Database {
                         Self::migrate_v24_to_v25(conn)?;
                         Self::set_user_version(conn, 25)?;
                     }
+                    25 => {
+                        // Keep the last visible catalog as the selection baseline.
+                        if Self::table_exists(conn, "aicli_profile")? {
+                            if let Some((catalog, _, _)) =
+                                crate::aicli::profiles::cached_catalog(conn)
+                            {
+                                crate::aicli::profiles::initialize_profile_selections(
+                                    conn, &catalog,
+                                )
+                                .map_err(|e| AppError::Database(e.to_string()))?;
+                            }
+                        }
+                        Self::set_user_version(conn, 26)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"

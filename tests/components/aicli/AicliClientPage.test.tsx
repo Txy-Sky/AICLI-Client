@@ -131,12 +131,30 @@ function respond(patch: Responses = {}) {
     aicli_get_catalog: catalog,
     ...patch,
   };
-  invokeMock.mockImplementation(async (command: string) => {
-    const reply = responses[command];
-    if (reply instanceof Error) throw reply;
-    if (typeof reply === "function") return (reply as () => unknown)();
-    return reply;
-  });
+  invokeMock.mockImplementation(
+    async (command: string, args?: { change: { id: string } }) => {
+      if (command === "aicli_preview_profile_change" && !(command in responses))
+        return {
+          clients: [
+            "claude",
+            "codex",
+            "gemini",
+            "grokbuild",
+            "opencode",
+            "claude-desktop",
+          ].map((app) => ({
+            app,
+            after:
+              routes.profiles.find((p) => p.id === args?.change.id)?.routes ??
+              [],
+          })),
+        };
+      const reply = responses[command];
+      if (reply instanceof Error) throw reply;
+      if (typeof reply === "function") return (reply as () => unknown)();
+      return reply;
+    },
+  );
 }
 
 const callsTo = (command: string) =>

@@ -448,12 +448,20 @@ impl AicliCache {
         let fingerprint = format!("{:x}", Sha256::digest(body.as_bytes()));
         let now = Utc::now().timestamp();
         // C3-11 修正：守卫复核与写入在同一次数据库锁内完成，不存在两段锁之间的竞态窗口。
-        let conn = self.db.conn.lock().map_err(|_| NewApiError::Network)?;
+        let mut conn = self.db.conn.lock().map_err(|_| NewApiError::Network)?;
         if self.binding_stale_locked(&conn) {
             log::debug!("AICLI cache dropped a stale {kind} refresh after rebinding");
             return Ok(false);
         }
-        let old = conn
+        let tx = conn.transaction().map_err(|_| NewApiError::Network)?;
+        let directory = matches!(kind, "groups" | "pricing");
+        if directory {
+            if let Some((catalog, _, _)) = super::profiles::cached_catalog(&tx) {
+                super::profiles::initialize_profile_selections(&tx, &catalog)
+                    .map_err(|_| NewApiError::Network)?;
+            }
+        }
+        let old = tx
             .query_row(
                 "SELECT fingerprint FROM aicli_cache WHERE kind=?1",
                 [kind],
@@ -462,13 +470,20 @@ impl AicliCache {
             .optional()
             .map_err(|_| NewApiError::Network)?
             .flatten();
-        conn.execute(
+        tx.execute(
             "INSERT INTO aicli_cache(kind,fingerprint,fetched_at,body_json) VALUES(?1,?2,?3,?4)
              ON CONFLICT(kind) DO UPDATE SET fingerprint=excluded.fingerprint,
              fetched_at=excluded.fetched_at,body_json=excluded.body_json",
             rusqlite::params![kind, fingerprint, now, body],
         )
         .map_err(|_| NewApiError::Network)?;
+        if directory {
+            if let Some((catalog, _, _)) = super::profiles::cached_catalog(&tx) {
+                super::profiles::initialize_profile_selections(&tx, &catalog)
+                    .map_err(|_| NewApiError::Network)?;
+            }
+        }
+        tx.commit().map_err(|_| NewApiError::Network)?;
         Ok(old.as_deref() != Some(fingerprint.as_str()))
     }
 

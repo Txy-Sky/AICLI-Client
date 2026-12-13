@@ -35,6 +35,45 @@ pub struct ProfileBody {
     /// F-05：用户排除的模型（不编译进路由，也不算冲突）。旧数据没有此字段时为空。
     #[serde(default)]
     pub excluded_models: Vec<String>,
+    /// None is a dynamic system preset or an older profile awaiting its first valid catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included_models: Option<Vec<String>>,
+}
+
+impl ProfileBody {
+    fn includes(&self, model: &str) -> bool {
+        !self.excluded_models.iter().any(|name| name == model)
+            && self
+                .included_models
+                .as_ref()
+                .is_none_or(|models| models.iter().any(|name| name == model))
+    }
+
+    pub(crate) fn initialize_selection(&mut self, catalog: &Catalog) {
+        if self.included_models.is_some() {
+            return;
+        }
+        let mut models = catalog
+            .models
+            .iter()
+            .filter(|(name, model)| {
+                self.includes(name)
+                    && model
+                        .groups
+                        .iter()
+                        .any(|g| self.selected_groups.contains(g))
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<BTreeSet<_>>();
+        // Preserve an explicitly configured model even while its catalog entry is absent.
+        models.extend(
+            self.model_bindings
+                .iter()
+                .map(|binding| binding.model.clone()),
+        );
+        models.retain(|name| self.includes(name));
+        self.included_models = Some(models.into_iter().collect());
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +170,7 @@ pub fn preset(id: &str, catalog: &Catalog) -> Result<Profile, ProfileError> {
             line_policy: "inherit".into(),
             allow_fallback: true,
             excluded_models: Vec::new(),
+            included_models: None,
         },
     })
 }
@@ -177,6 +217,7 @@ fn repair_with_baseline(
                 .body
                 .model_bindings
                 .iter()
+                .filter(|b| profile.body.includes(&b.model))
                 .filter_map(|b| b.source_group.as_ref()),
         )
         .filter(|g| !catalog.groups.contains_key(*g))
@@ -194,10 +235,11 @@ fn repair_with_baseline(
         }
     } else {
         for (name, model) in &catalog.models {
-            if model
-                .groups
-                .iter()
-                .any(|g| profile.body.selected_groups.contains(g))
+            if profile.body.includes(name)
+                && model
+                    .groups
+                    .iter()
+                    .any(|g| profile.body.selected_groups.contains(g))
             {
                 let bindings: Vec<_> = profile
                     .body
@@ -221,14 +263,16 @@ fn repair_with_baseline(
                 .body
                 .model_bindings
                 .iter()
+                .filter(|b| profile.body.includes(&b.model))
                 .map(|b| b.alias.as_ref().unwrap_or(&b.model).clone()),
         );
     }
     for binding in &profile.body.model_bindings {
-        if binding
-            .source_group
-            .as_ref()
-            .is_some_and(|g| missing.contains(g))
+        if profile.body.includes(&binding.model)
+            && binding
+                .source_group
+                .as_ref()
+                .is_some_and(|g| missing.contains(g))
         {
             affected.insert(binding.alias.as_ref().unwrap_or(&binding.model).clone());
         }
@@ -257,7 +301,11 @@ fn ordered_groups(profile: &Profile, catalog: &Catalog) -> Vec<String> {
 }
 
 pub fn validate(profile: &Profile, catalog: &Catalog) -> Result<(), ProfileError> {
-    if profile.id.is_empty()
+    if profile.body.included_models.as_ref().is_some_and(|names| {
+        names
+            .iter()
+            .any(|name| name.trim().is_empty() || profile.body.excluded_models.contains(name))
+    }) || profile.id.is_empty()
         || profile.name.trim().is_empty()
         || profile.revision < 0
         || (profile.body.line_policy != "inherit"
@@ -281,14 +329,25 @@ pub fn validate(profile: &Profile, catalog: &Catalog) -> Result<(), ProfileError
         .map(|b| b.model.as_str())
         .collect();
     for binding in &profile.body.model_bindings {
-        // 同一模型既排除又绑定来源 / 别名：自相矛盾
-        if profile.body.excluded_models.contains(&binding.model) {
-            return Err(ProfileError::Invalid);
+        if !profile.body.includes(&binding.model) {
+            // Existing legacy callers retain their stricter validation.
+            if profile.body.included_models.is_none() {
+                return Err(ProfileError::Invalid);
+            }
+            continue;
         }
-        let model = catalog
-            .models
-            .get(&binding.model)
-            .ok_or(ProfileError::Invalid)?;
+        let Some(model) = catalog.models.get(&binding.model) else {
+            if profile.body.included_models.is_some() {
+                continue;
+            }
+            return Err(ProfileError::Invalid);
+        };
+        if profile.body.included_models.is_some()
+            && !model.groups.iter().any(|g| selected.contains(g))
+            && binding.source_group.is_none()
+        {
+            continue;
+        }
         if !model.groups.iter().any(|g| selected.contains(g))
             || binding
                 .source_group
@@ -308,7 +367,7 @@ pub fn validate(profile: &Profile, catalog: &Catalog) -> Result<(), ProfileError
     let mut unresolved = Vec::new();
     for (name, model) in &catalog.models {
         let count = model.groups.iter().filter(|g| selected.contains(g)).count();
-        if count == 0 || profile.body.excluded_models.contains(name) {
+        if count == 0 || !profile.body.includes(name) {
             continue;
         }
         if !bound.contains(name.as_str()) && !public.insert(name.clone()) {
@@ -341,7 +400,7 @@ pub fn compile(
     compile_available(profile, catalog, max_count)
 }
 
-fn compile_available(
+pub(crate) fn compile_available(
     profile: &Profile,
     catalog: &Catalog,
     max_count: usize,
@@ -349,7 +408,7 @@ fn compile_available(
     let groups = ordered_groups(profile, catalog);
     let mut routes = Vec::new();
     for (name, model) in &catalog.models {
-        if profile.body.excluded_models.contains(name) {
+        if !profile.body.includes(name) {
             continue;
         }
         let candidates: Vec<_> = groups
@@ -398,6 +457,14 @@ fn compile_available(
             routes.push(emit(None)?);
         } else {
             for binding in bindings {
+                if profile.body.included_models.is_some()
+                    && binding
+                        .source_group
+                        .as_ref()
+                        .is_some_and(|source| !candidates.contains(source))
+                {
+                    continue;
+                }
                 routes.push(emit(Some(binding))?);
             }
         }
@@ -414,13 +481,85 @@ fn compile_available(
     Ok(routes)
 }
 
-fn conflicts(_profile: &Profile, catalog: &Catalog) -> Vec<String> {
+pub(crate) fn conflicts(profile: &Profile, catalog: &Catalog) -> Vec<String> {
     catalog
         .models
         .iter()
-        .filter(|(_, model)| model.groups.len() > 1)
+        .filter(|(name, model)| {
+            profile.body.includes(name)
+                && model
+                    .groups
+                    .iter()
+                    .filter(|group| profile.body.selected_groups.contains(group))
+                    .count()
+                    > 1
+        })
         .map(|(name, _)| name.clone())
         .collect()
+}
+
+/// Model selection is initialized before the first catalog replacement on older
+/// installations, using the previous valid catalog if one exists.
+pub(crate) fn cached_catalog(conn: &rusqlite::Connection) -> Option<(Catalog, usize, String)> {
+    let read = |kind| -> Option<serde_json::Value> {
+        let text: String = conn
+            .query_row(
+                "SELECT body_json FROM aicli_cache WHERE kind=?1",
+                [kind],
+                |r| r.get(0),
+            )
+            .ok()?;
+        serde_json::from_str(&text).ok()
+    };
+    let groups = read("groups")?;
+    let mut pricing = read("pricing")?;
+    let auto = read("auto_groups");
+    if let Some(groups) = auto
+        .as_ref()
+        .and_then(|value| value.pointer("/data/groups"))
+    {
+        pricing
+            .as_object_mut()?
+            .insert("auto_groups".into(), groups.clone());
+    }
+    let max = auto
+        .as_ref()
+        .and_then(|value| value.pointer("/data/max_count"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(usize::MAX);
+    let catalog = Catalog::from_snapshots(&groups, &pricing).ok()?;
+    let bytes = serde_json::to_vec(&(&catalog, max)).ok()?;
+    Some((catalog, max, format!("{:x}", Sha256::digest(bytes))))
+}
+
+pub(crate) fn initialize_profile_selections(
+    conn: &rusqlite::Connection,
+    catalog: &Catalog,
+) -> rusqlite::Result<()> {
+    let mut statement = conn.prepare("SELECT id,body_json FROM aicli_profile")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, raw) in rows {
+        let Ok(mut body) = serde_json::from_str::<ProfileBody>(&raw) else {
+            continue;
+        };
+        if body.included_models.is_some() {
+            continue;
+        }
+        body.initialize_selection(catalog);
+        let mut preserved: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        preserved["included_models"] = serde_json::json!(body.included_models);
+        conn.execute(
+            "UPDATE aicli_profile SET body_json=?1 WHERE id=?2",
+            params![preserved.to_string(), id],
+        )?;
+    }
+    Ok(())
 }
 
 pub struct ProfileStore {
@@ -434,6 +573,10 @@ impl ProfileStore {
 
     pub fn list(&self) -> Result<Vec<Profile>, ProfileError> {
         let conn = self.db.conn.lock().map_err(|_| ProfileError::Database)?;
+        Self::list_in(&conn)
+    }
+
+    pub(crate) fn list_in(conn: &rusqlite::Connection) -> Result<Vec<Profile>, ProfileError> {
         let mut statement = conn
             .prepare(
                 "SELECT id,name,source,preset_id,revision,body_json FROM aicli_profile ORDER BY id",
@@ -499,6 +642,13 @@ impl ProfileStore {
 
     pub fn baseline(&self, id: &str) -> Result<Option<ProfileBaseline>, ProfileError> {
         let conn = self.db.conn.lock().map_err(|_| ProfileError::Database)?;
+        Self::baseline_in(&conn, id)
+    }
+
+    pub(crate) fn baseline_in(
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> Result<Option<ProfileBaseline>, ProfileError> {
         let body: Option<String> = conn
             .query_row(
                 "SELECT body_json FROM aicli_cache WHERE kind=?1",
@@ -518,7 +668,19 @@ impl ProfileStore {
         max_count: usize,
     ) -> Result<CompiledProfile, ProfileError> {
         let baseline = self.baseline(&profile.id)?;
-        let repair = repair_with_baseline(profile, catalog, baseline.as_ref());
+        let compiled = Self::project(profile, catalog, max_count, baseline.as_ref())?;
+        let conn = self.db.conn.lock().map_err(|_| ProfileError::Database)?;
+        Self::write_baseline(&conn, &profile.id, &compiled)?;
+        Ok(compiled)
+    }
+
+    pub(crate) fn project(
+        profile: &Profile,
+        catalog: &Catalog,
+        max_count: usize,
+        baseline: Option<&ProfileBaseline>,
+    ) -> Result<CompiledProfile, ProfileError> {
+        let repair = repair_with_baseline(profile, catalog, baseline);
         if repair.conservative {
             return Ok(CompiledProfile {
                 routes: Vec::new(),
@@ -548,9 +710,18 @@ impl ProfileStore {
                     || profile.body.model_bindings.iter().any(|b| b.model == r.upstream_model
                         && b.alias.as_ref().unwrap_or(&b.model) == &r.public_model))
         });
-        if !repair.needs_repair {
+        Ok(CompiledProfile { routes, repair })
+    }
+
+    pub(crate) fn write_baseline(
+        conn: &rusqlite::Connection,
+        id: &str,
+        compiled: &CompiledProfile,
+    ) -> Result<(), ProfileError> {
+        if !compiled.repair.needs_repair {
             let compiled_at = chrono::Utc::now().timestamp();
-            let baseline_routes: BTreeMap<_, _> = routes
+            let baseline_routes: BTreeMap<_, _> = compiled
+                .routes
                 .iter()
                 .map(|r| (r.public_model.clone(), r.ordered_groups.clone()))
                 .collect();
@@ -563,19 +734,28 @@ impl ProfileStore {
                 routes: baseline_routes,
             };
             let body = serde_json::to_string(&snapshot).map_err(|_| ProfileError::Invalid)?;
-            self.db.conn.lock().map_err(|_| ProfileError::Database)?.execute(
+            conn.execute(
                 "INSERT INTO aicli_cache(kind,fingerprint,fetched_at,body_json) VALUES (?1,?2,?3,?4) ON CONFLICT(kind) DO UPDATE SET fingerprint=excluded.fingerprint,fetched_at=excluded.fetched_at,body_json=excluded.body_json",
-                params![format!("profile_baseline:{}",profile.id), fingerprint, compiled_at, body]).map_err(|_| ProfileError::Database)?;
+                params![format!("profile_baseline:{id}"), fingerprint, compiled_at, body]).map_err(|_| ProfileError::Database)?;
         }
-        Ok(CompiledProfile { routes, repair })
+        Ok(())
     }
 
     pub fn delete(&self, id: &str, revision: i64) -> Result<(), ProfileError> {
+        let mut conn = self.db.conn.lock().map_err(|_| ProfileError::Database)?;
+        let tx = conn.transaction().map_err(|_| ProfileError::Database)?;
+        Self::delete_in(&tx, id, revision)?;
+        tx.commit().map_err(|_| ProfileError::Database)
+    }
+
+    pub(crate) fn delete_in(
+        tx: &rusqlite::Connection,
+        id: &str,
+        revision: i64,
+    ) -> Result<(), ProfileError> {
         if matches!(id, "recommended" | "low_cost") {
             return Err(ProfileError::ReadOnly);
         }
-        let mut conn = self.db.conn.lock().map_err(|_| ProfileError::Database)?;
-        let tx = conn.transaction().map_err(|_| ProfileError::Database)?;
         if tx
             .execute(
                 "DELETE FROM aicli_profile WHERE id=?1 AND revision=?2",
@@ -593,10 +773,27 @@ impl ProfileStore {
         .map_err(|_| ProfileError::Database)?;
         tx.execute("DELETE FROM aicli_scope_binding WHERE profile_id=?1", [id])
             .map_err(|_| ProfileError::Database)?;
-        tx.commit().map_err(|_| ProfileError::Database)
+        tx.execute(
+            "UPDATE aicli_account SET active_profile_id=NULL WHERE active_profile_id=?1",
+            [id],
+        )
+        .map_err(|_| ProfileError::Database)?;
+        Ok(())
     }
 
     pub fn save(&self, profile: &Profile, catalog: &Catalog) -> Result<Profile, ProfileError> {
+        let mut conn = self.db.conn.lock().map_err(|_| ProfileError::Database)?;
+        let tx = conn.transaction().map_err(|_| ProfileError::Database)?;
+        let saved = Self::save_in(&tx, profile, catalog)?;
+        tx.commit().map_err(|_| ProfileError::Database)?;
+        Ok(saved)
+    }
+
+    pub(crate) fn save_in(
+        tx: &rusqlite::Connection,
+        profile: &Profile,
+        catalog: &Catalog,
+    ) -> Result<Profile, ProfileError> {
         if matches!(profile.id.as_str(), "recommended" | "low_cost") || profile.source == "system" {
             return Err(ProfileError::ReadOnly);
         }
@@ -604,9 +801,10 @@ impl ProfileStore {
             return Err(ProfileError::Invalid);
         }
         validate(profile, catalog)?;
+        let mut normalized = profile.clone();
+        normalized.body.initialize_selection(catalog);
+        let profile = &normalized;
         let body = serde_json::to_string(&profile.body).map_err(|_| ProfileError::Invalid)?;
-        let mut conn = self.db.conn.lock().map_err(|_| ProfileError::Database)?;
-        let tx = conn.transaction().map_err(|_| ProfileError::Database)?;
         let revision: Option<i64> = tx
             .query_row(
                 "SELECT revision FROM aicli_profile WHERE id=?1",
@@ -625,7 +823,6 @@ impl ProfileStore {
         let now = chrono::Utc::now().timestamp();
         tx.execute("INSERT INTO aicli_profile(id,name,source,preset_id,revision,body_json,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?7) ON CONFLICT(id) DO UPDATE SET name=excluded.name,source=excluded.source,preset_id=excluded.preset_id,revision=excluded.revision,body_json=excluded.body_json,updated_at=excluded.updated_at",
             params![profile.id,profile.name,profile.source,profile.preset_id,next,body,now]).map_err(|_| ProfileError::Database)?;
-        tx.commit().map_err(|_| ProfileError::Database)?;
         let mut saved = profile.clone();
         saved.revision = next;
         Ok(saved)
