@@ -77,6 +77,7 @@ fn stale() -> AicliCommandError {
     AicliCommandError {
         code: "profile_preview_changed".into(),
         message: "The catalog or plan changed. Review the difference again.".into(),
+        scopes: Vec::new(),
     }
 }
 
@@ -236,6 +237,7 @@ fn prepare(
         profiles::cached_catalog(conn).ok_or_else(|| AicliCommandError {
             code: "catalog_unavailable".into(),
             message: "The model catalog has not synced yet".into(),
+            scopes: Vec::new(),
         })?;
     let (bindings, states, user, line, legacy) = current(conn)?;
     let mut saved = ProfileStore::list_in(conn)?;
