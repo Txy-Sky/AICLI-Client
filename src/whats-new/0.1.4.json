@@ -1,0 +1,19 @@
+{
+  "version": "0.1.4",
+  "items": [
+    {
+      "type": "improve",
+      "zh": "适配新版访问令牌：绑定时检查所需权限",
+      "zh-TW": "適配新版存取權杖：綁定時檢查所需權限",
+      "en": "Supports the new access tokens: binding checks the permissions AICLI needs",
+      "ja": "新しいアクセストークンに対応：連携時に必要な権限を確認"
+    },
+    {
+      "type": "improve",
+      "zh": "令牌缺权限时列出缺少哪些，并提示「个人」全选",
+      "zh-TW": "權杖缺權限時列出缺少哪些，並提示「個人」全選",
+      "en": "A token missing permissions lists them and asks you to select all Personal ones",
+      "ja": "権限が足りないトークンは不足分を表示し、「個人」の全選択を案内"
+    }
+  ]
+}

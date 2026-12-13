@@ -10,6 +10,8 @@
 export interface AicliCommandError {
   code: string;
   message: string;
+  /** 仅 missing_scopes：服务端拒绝的访问令牌权限（"resource:action"）；为空表示客户端不认识的权限。 */
+  scopes?: string[];
 }
 
 export type AicliBindingState = "not_bound" | "bound" | "needs_rebind";
@@ -73,11 +75,7 @@ export interface AicliCachedValue<T = unknown> {
 }
 
 export type AicliCompatibility =
-  | "full"
-  | "partial"
-  | "text_only"
-  | "unavailable"
-  | "unverified";
+  "full" | "partial" | "text_only" | "unavailable" | "unverified";
 
 export interface AicliCatalogGroup {
   description: string;
@@ -314,10 +312,7 @@ export interface AicliPrivacySummary {
 }
 
 export type AicliPrivacyOutcome =
-  | "masked"
-  | "degraded"
-  | "blocked"
-  | "media_passed";
+  "masked" | "degraded" | "blocked" | "media_passed";
 
 export interface AicliPrivacyEvent {
   id: number;
