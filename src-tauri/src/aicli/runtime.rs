@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 
 use super::catalog::Catalog;
 use super::newapi::{NewApiClient, NewApiError};
-use super::profiles::{preset, CompiledProfile, Profile, ProfileError, ProfileStore};
+use super::profiles::{
+    cached_catalog, initialize_profile_selections, preset, CompiledProfile, Profile, ProfileError,
+    ProfileStore,
+};
 use super::secrets::{KeyringStore, SecretError, SecretStore};
 use super::tokens::{groups_hash, TokenError, TokenRemote, TokenService};
 use crate::Database;
@@ -119,7 +122,7 @@ pub struct AicliRuntime {
     /// been up for less than the TTL.
     session_ttl: Mutex<Duration>,
     pub cooldown: Cooldown,
-    refresh_lock: tokio::sync::Mutex<()>,
+    pub(crate) refresh_lock: tokio::sync::Mutex<()>,
     background_started: std::sync::atomic::AtomicBool,
     token_service: Mutex<Option<BoundTokenService>>,
     identity: Mutex<Option<(i64, String)>>,
@@ -130,6 +133,133 @@ pub struct AicliRuntime {
 }
 
 impl AicliRuntime {
+    /// Prepare credentials before a profile transaction. The caller holds
+    /// refresh_lock and rechecks the local revision before publishing.
+    pub(crate) async fn prepare_profile_snapshot(
+        &self,
+        next: &mut RoutesSnapshot,
+    ) -> Result<HashMap<i64, String>, RuntimeError> {
+        let Some((id, line, _, access)) = self.binding()? else {
+            return Err(RuntimeError::Storage);
+        };
+        if line != next.selected_line_id
+            || self
+                .identity
+                .lock()
+                .map_err(|_| RuntimeError::Storage)?
+                .as_ref()
+                .is_some_and(|(old_id, old_access)| *old_id != id || *old_access != access)
+        {
+            return Err(RuntimeError::Storage);
+        }
+        let mut credentials = self.cached_credentials(next)?;
+        let orders = next
+            .profiles
+            .values()
+            .flat_map(|profile| {
+                profile
+                    .compiled
+                    .routes
+                    .iter()
+                    .filter(|route| !profile.token_ids.contains_key(&route.public_model))
+            })
+            .map(|route| route.ordered_groups.clone())
+            .collect::<Vec<_>>();
+        if orders.is_empty() {
+            return Ok(credentials);
+        }
+        let service = self.token_service(id, &line, &access)?;
+        let mut references: Vec<_> = next
+            .profiles
+            .values()
+            .chain(self.snapshot().profiles.values())
+            .flat_map(|profile| {
+                profile
+                    .compiled
+                    .routes
+                    .iter()
+                    .map(|r| r.ordered_groups.clone())
+            })
+            .collect();
+        let store = ProfileStore::new(self.db.clone());
+        for profile in next.profiles.keys() {
+            if let Some(baseline) = store.baseline(profile)? {
+                references.extend(baseline.routes.into_values());
+            }
+        }
+        let ids = service
+            .ensure_compilation(
+                &orders,
+                next.catalog
+                    .as_ref()
+                    .is_some_and(|catalog| catalog.auto_available),
+                &references,
+            )
+            .await?;
+        for entry in next.profiles.values_mut() {
+            for route in &entry.compiled.routes {
+                if let Some(id) = ids.get(&groups_hash(&route.ordered_groups)) {
+                    let key = self
+                        .store
+                        .get(&format!("token:{id}"))?
+                        .filter(|key| !key.is_empty())
+                        .ok_or(RuntimeError::Storage)?;
+                    credentials.insert(*id, key);
+                    entry.token_ids.insert(route.public_model.clone(), *id);
+                }
+            }
+        }
+        if next
+            .profiles
+            .values()
+            .any(|entry| entry.token_ids.len() != entry.compiled.routes.len())
+        {
+            return Err(RuntimeError::Storage);
+        }
+        Ok(credentials)
+    }
+
+    fn token_service(
+        &self,
+        user_id: i64,
+        line: &str,
+        access: &str,
+    ) -> Result<Arc<TokenService>, RuntimeError> {
+        let mut saved = self
+            .token_service
+            .lock()
+            .map_err(|_| RuntimeError::Storage)?;
+        if saved
+            .as_ref()
+            .is_none_or(|s| s.user_id != user_id || s.line != line || s.access != access)
+        {
+            let api = NewApiClient::new(access, line)?;
+            *saved = Some(BoundTokenService {
+                user_id,
+                line: line.into(),
+                access: access.into(),
+                service: Arc::new(TokenService::new(
+                    self.db.clone(),
+                    self.store.clone(),
+                    self.remote.tokens(api),
+                )),
+            });
+        }
+        Ok(saved.as_ref().ok_or(RuntimeError::Storage)?.service.clone())
+    }
+
+    pub(crate) fn publish_profile_snapshot(
+        &self,
+        snapshot: RoutesSnapshot,
+        credentials: HashMap<i64, String>,
+    ) {
+        self.credentials
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(credentials);
+        *self.routes.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(snapshot);
+    }
+
     pub fn new(db: Arc<Database>) -> Arc<Self> {
         Self::with_remote(db, Arc::new(KeyringStore::default()), Arc::new(HttpRemote))
     }
@@ -479,6 +609,22 @@ impl AicliRuntime {
         *self.identity.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    pub(crate) fn profile_fingerprint<'a>(
+        catalog: &Catalog,
+        profiles: impl Iterator<Item = &'a Profile>,
+        max: usize,
+        line: &str,
+        active: Option<&str>,
+    ) -> Result<String, RuntimeError> {
+        let profiles: BTreeMap<_, _> = profiles.map(|p| (&p.id, p)).collect();
+        let mut canonical = serde_json::json!({"catalog":catalog,"profiles":profiles,"max":max,"line":line,"active":active});
+        canonical.sort_all_objects();
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&canonical).map_err(|_| RuntimeError::Storage)?)
+        ))
+    }
+
     fn build(
         &self,
         groups: &Value,
@@ -489,7 +635,10 @@ impl AicliRuntime {
     ) -> Result<BuiltRoutes, RuntimeError> {
         let mut pricing = pricing.clone();
         if let Some(groups) = auto.and_then(|v| v.pointer("/data/groups")) {
-            pricing["auto_groups"] = groups.clone();
+            pricing
+                .as_object_mut()
+                .ok_or(NewApiError::InvalidResponse)?
+                .insert("auto_groups".into(), groups.clone());
         }
         let catalog = Catalog::from_snapshots(groups, &pricing)?;
         let max = auto
@@ -501,12 +650,8 @@ impl AicliRuntime {
         let mut profiles = store.list()?;
         profiles.push(preset("recommended", &catalog)?);
         profiles.push(preset("low_cost", &catalog)?);
-        let mut canonical = serde_json::json!({"catalog":catalog,"profiles":profiles,"max":max,"line":line,"active":active});
-        canonical.sort_all_objects();
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&canonical).map_err(|_| RuntimeError::Storage)?)
-        );
+        let fingerprint =
+            Self::profile_fingerprint(&catalog, profiles.iter(), max, &line, active.as_deref())?;
         let mut snapshot = RoutesSnapshot {
             fingerprint,
             catalog: Some(catalog.clone()),
@@ -624,6 +769,7 @@ impl AicliRuntime {
     /// A failed fetch, compile or credential operation never publishes half a snapshot.
     pub async fn refresh(&self) -> Result<(), RuntimeError> {
         let _guard = self.refresh_lock.lock().await;
+        let generation = super::cache::binding_generation();
         let Some(binding) = self.binding()? else {
             self.clear();
             return Ok(());
@@ -649,6 +795,17 @@ impl AicliRuntime {
             self.load_cached()?;
             return Ok(());
         }
+        {
+            let conn = self.db.conn.lock().map_err(|_| RuntimeError::Storage)?;
+            if super::cache::binding_generation() == generation {
+                let catalog = cached_catalog(&conn)
+                    .map(|(catalog, _, _)| catalog)
+                    .map(Ok)
+                    .unwrap_or_else(|| Catalog::from_snapshots(&groups, &pricing))?;
+                initialize_profile_selections(&conn, &catalog)
+                    .map_err(|_| RuntimeError::Storage)?;
+            }
+        }
         let (mut next, references) =
             self.build(&groups, &pricing, Some(&auto), line.clone(), active.clone())?;
         let unchanged = next.fingerprint == self.snapshot().fingerprint;
@@ -663,28 +820,7 @@ impl AicliRuntime {
                 .values()
                 .flat_map(|p| p.compiled.routes.iter().map(|r| r.ordered_groups.clone()))
                 .collect();
-            let service = {
-                let mut saved = self
-                    .token_service
-                    .lock()
-                    .map_err(|_| RuntimeError::Storage)?;
-                if saved
-                    .as_ref()
-                    .is_none_or(|s| s.user_id != *id || &s.line != line || &s.access != access)
-                {
-                    *saved = Some(BoundTokenService {
-                        user_id: *id,
-                        line: line.clone(),
-                        access: access.clone(),
-                        service: Arc::new(TokenService::new(
-                            self.db.clone(),
-                            self.store.clone(),
-                            self.remote.tokens(api),
-                        )),
-                    });
-                }
-                saved.as_ref().ok_or(RuntimeError::Storage)?.service.clone()
-            };
+            let service = self.token_service(*id, line, access)?;
             let ids = service
                 .ensure_compilation(
                     &orders,

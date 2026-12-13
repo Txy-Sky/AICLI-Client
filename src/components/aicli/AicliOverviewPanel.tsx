@@ -36,6 +36,7 @@ import type {
   AicliTakeoverStatus,
   AicliUsageSummary,
 } from "@/types/aicli";
+import { defaultModelPlanId } from "./takeover/clientProfile";
 import { MiniBars, type MiniBar } from "./MiniBars";
 import { useOpenAicliBind } from "./AicliBindGate";
 import {
@@ -108,7 +109,7 @@ function lineHealth(line: AicliLine | undefined) {
  * 首页 AICLI 账户面板（F-10，2026-11 改版）：一块面板分三段。
  * 1. 头部：账户、用户组、来源与同步时间。
  * 2. 余额与每日消耗：剩余额度、使用条、按近期速度估算还能用几天；右边是服务端每日消耗柱状图。
- * 3. 请求链路：客户端 → 本地代理 → 隐私脱敏 → 线路 → 配置集 → 账户。每个环节显示当前状态，
+ * 3. 请求链路：客户端 → 本地代理 → 隐私脱敏 → 线路 → 模型方案 → 账户。每个环节显示当前状态，
  *    点开在下方就地查看和调整；有环节出问题时自动展开那一个，否则展开线路。
  * 状态规则沿用 F-03：缓存优先；同步失败显示缓存与时间并标「缓存数据」；没有快照写「暂无数据」，不写 0。
  */
@@ -199,8 +200,8 @@ export function AicliOverviewPanel({
   );
   const currentHealth = lineHealth(currentLine);
 
-  const profileId =
-    account.active_profile_id ?? routes?.active_profile_id ?? "recommended";
+  const profileView = useAicliProfiles(true).data;
+  const profileId = defaultModelPlanId(profileView, account, routes);
   const profile = routes?.profiles.find((entry) => entry.id === profileId);
   const modelCount = profile?.routes.length ?? 0;
   const needsRepair = Boolean(profile?.repair?.needs_repair);
@@ -291,8 +292,12 @@ export function AicliOverviewPanel({
     },
     {
       id: "profile",
-      label: t("aicli.profile.title"),
-      value: aicliProfileName(t, profile, profileId),
+      label: t("aicli.modelPlans.title"),
+      value: aicliProfileName(
+        t,
+        profileView?.profiles.find((item) => item.id === profileId) ?? profile,
+        profileId,
+      ),
       sub:
         profile && modelCount > 0
           ? t("aicli.profile.models", { count: modelCount })
@@ -1109,7 +1114,7 @@ function LinesDetail() {
   );
 }
 
-/** 配置集：说明、分组与倍率、哪些客户端在用、需要修复。名称和模型数在链路节点上。 */
+/** 模型方案：说明、分组与倍率、哪些客户端在用、需要修复。名称和模型数在链路节点上。 */
 function ProfileDetail({
   profileId,
   profile,
@@ -1130,7 +1135,7 @@ function ProfileDetail({
   );
   const repair = profile?.repair;
 
-  // 正在使用它的客户端：已接管，且没有绑定到别的配置集
+  // 正在使用它的客户端：已接管，且没有绑定到别的模型方案
   const bindings = profiles.data?.bindings ?? [];
   const usedBy = takeover
     .filter((entry) => takeoverDisplay(entry.state) === "active")
@@ -1161,7 +1166,7 @@ function ProfileDetail({
           size="compact"
           onClick={onOpenProfiles}
         >
-          {t("aicli.profile.manage")}
+          {t("aicli.modelPlans.title")}
         </Button>
       </div>
       {groups.length > 0 && (

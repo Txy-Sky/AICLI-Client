@@ -61,10 +61,12 @@ struct Snapshot {
     files: Vec<Option<Vec<u8>>>,
 }
 
+pub(crate) fn supported_apps() -> impl Iterator<Item = &'static AppType> {
+    controller::PROXY_APPS.iter().chain(&tier::TIER2_SUPPORTED)
+}
+
 fn index(app: &AppType) -> Result<usize, TakeoverError> {
-    controller::PROXY_APPS
-        .iter()
-        .chain(&tier::TIER2_SUPPORTED)
+    supported_apps()
         .position(|a| a == app)
         .ok_or(TakeoverError::Unsupported)
 }
@@ -382,8 +384,6 @@ pub async fn startup(state: &AppState, store: &dyn SecretStore) -> Result<(), Ta
     Ok(())
 }
 
-/// The public models of the client's selected profile that can be reached over
-/// `protocol`, sorted. An empty list is an error: nothing could be projected.
 /// The route profile a client's takeover uses: `app` binding > `global` binding >
 /// active profile > recommended.
 fn selected_profile(
@@ -414,12 +414,23 @@ fn selected_profile(
 }
 
 /// The client's own model family, listed first in its picker (owner, 2026-11-14).
-fn picker_home(app: &AppType) -> Option<u8> {
+pub(crate) fn picker_home(app: &AppType) -> Option<u8> {
     match app {
         AppType::Claude | AppType::ClaudeDesktop => Some(super::picker::VENDOR_CLAUDE),
         AppType::Codex => Some(super::picker::VENDOR_GPT),
         _ => None,
     }
+}
+
+pub(crate) fn claude_picker_id(public: &str, window: Option<u64>) -> Result<String, TakeoverError> {
+    let mut id =
+        super::alias::encode(&AppType::Claude, public, None).map_err(|_| TakeoverError::State)?;
+    if window.is_some_and(|w| w >= super::picker::ONE_M_WINDOW)
+        && !crate::live::project::claude::has_one_m_marker(&id)
+    {
+        id.push_str(crate::live::project::claude::ONE_M_MARKER_FOR_CLIENT);
+    }
+    Ok(id)
 }
 
 /// Picker rows (vendor order, description) for the models `routable_models` gives.
@@ -456,30 +467,10 @@ fn routable_models(
         .profiles
         .get(&selected)
         .ok_or(TakeoverError::NoModels)?;
-    let catalog = snapshot.catalog.as_ref().ok_or(TakeoverError::NoModels)?;
-    let mut models = entry
-        .compiled
-        .routes
-        .iter()
-        .filter(|route| {
-            !entry
-                .compiled
-                .repair
-                .affected_models
-                .contains(&route.public_model)
-                && catalog
-                    .models
-                    .get(&route.upstream_model)
-                    .is_some_and(|model| {
-                        model.wire.contains_key(protocol)
-                            && model.compat.get(protocol)
-                                != Some(&super::catalog::Compatibility::Unavailable)
-                    })
-        })
+    let models = client_routes(&entry.compiled, snapshot.catalog.as_ref(), app, protocol)
+        .into_iter()
         .map(|r| r.public_model.clone())
         .collect::<Vec<_>>();
-    models.sort();
-    models.dedup();
     if models.is_empty() {
         // C3-10 修正：配置集被整体停用（无修复基线的 conservative 编译，routes 为空），
         // 或其全部模型都在受影响名单里：返回 ProfileNeedsRepair 而不是 NoModels，
@@ -501,6 +492,77 @@ fn routable_models(
     Ok(models)
 }
 
+pub(crate) fn client_protocol(app: &AppType) -> &'static str {
+    match app {
+        AppType::Claude | AppType::ClaudeDesktop => "anthropic",
+        AppType::Gemini => "gemini",
+        app if tier::is_tier2(app) => tier::tier2_protocol(app),
+        _ => "openai-response",
+    }
+}
+
+pub(crate) fn supports_protocol(
+    app: &AppType,
+    protocol: &str,
+    model: &super::catalog::CatalogModel,
+) -> bool {
+    let carrier = if tier::is_tier2(app) {
+        match protocol {
+            "anthropic" => AppType::Claude,
+            "gemini" => AppType::Gemini,
+            _ => AppType::Codex,
+        }
+    } else {
+        app.clone()
+    };
+    model.compat.get(protocol) != Some(&super::catalog::Compatibility::Unavailable)
+        && model
+            .wire
+            .get(protocol)
+            .is_some_and(|wire| super::seed::supports_wire(&carrier, wire))
+}
+
+pub(crate) fn client_routes<'a>(
+    compiled: &'a super::profiles::CompiledProfile,
+    catalog: Option<&super::catalog::Catalog>,
+    app: &AppType,
+    protocol: &str,
+) -> Vec<&'a super::profiles::ModelRoute> {
+    let mut routes = compiled
+        .routes
+        .iter()
+        .filter(|route| {
+            !compiled
+                .repair
+                .affected_models
+                .contains(&route.public_model)
+                && catalog
+                    .and_then(|c| c.models.get(&route.upstream_model))
+                    .is_some_and(|model| supports_protocol(app, protocol, model))
+        })
+        .collect::<Vec<_>>();
+    routes.sort_by(|a, b| a.public_model.cmp(&b.public_model));
+    routes.dedup_by(|a, b| a.public_model == b.public_model);
+    routes
+}
+
+pub(crate) fn grok_current_model() -> Result<Option<String>, TakeoverError> {
+    let original = read_current(&crate::grok_config::get_grok_config_path())
+        .map_err(|_| TakeoverError::Client)?;
+    Ok(original
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|text| text.parse::<toml::Value>().ok())
+        .and_then(|doc| {
+            let name = doc.get("models")?.get("default")?.as_str()?;
+            doc.get("model")?
+                .get(name)?
+                .get("model")?
+                .as_str()
+                .map(str::to_owned)
+        }))
+}
+
 /// Keyless seed rows are enriched with public model facts and local credentials only.
 pub(crate) fn prepare_projection(
     db: &crate::Database,
@@ -508,12 +570,7 @@ pub(crate) fn prepare_projection(
     snapshot: &super::runtime::RoutesSnapshot,
     mut provider: crate::provider::Provider,
 ) -> Result<crate::provider::Provider, TakeoverError> {
-    let protocol = match app {
-        AppType::Claude | AppType::ClaudeDesktop => "anthropic",
-        AppType::Gemini => "gemini",
-        _ => "openai-response",
-    };
-    let models = routable_models(db, app, snapshot, protocol)?;
+    let models = routable_models(db, app, snapshot, client_protocol(app))?;
     match app {
         // Claude Code 的 `/model` 列出配置集的全部模型（`modelPicker`，由模式控制器写入），
         // id 用 C2-02 的别名；自带的 Opus / Sonnet / Haiku 行按设置保留或隐藏。
@@ -523,23 +580,14 @@ pub(crate) fn prepare_projection(
                 // Codex 自己的 codex-auto-* 不列进 Claude Code
                 .filter(|row| !row.hidden)
                 .map(|row| {
-                    super::alias::encode(app, &row.public, Some(db))
-                        .map(|mut id| {
-                            // 后台标了 1M 及以上窗口：id 带 `[1M]`，Claude Code 才按 1M 算上下文；
-                            // 请求进来时解析器去掉它再找路由
-                            if row.window.is_some_and(|w| w >= super::picker::ONE_M_WINDOW)
-                                && !crate::live::project::claude::has_one_m_marker(&id)
-                            {
-                                id.push_str(crate::live::project::claude::ONE_M_MARKER_FOR_CLIENT);
-                            }
-                            crate::provider::AicliPickerOption {
-                                id,
-                                label: row.public,
-                                description: row.description,
-                                window: row.window,
-                            }
-                        })
-                        .map_err(|_| TakeoverError::State)
+                    claude_picker_id(&row.public, row.window).map(|id| {
+                        crate::provider::AicliPickerOption {
+                            id,
+                            label: row.public,
+                            description: row.description,
+                            window: row.window,
+                        }
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let mut meta = provider.meta.unwrap_or_default();
@@ -604,20 +652,7 @@ pub(crate) fn prepare_projection(
         }
         provider.meta = Some(meta);
     } else {
-        let original = read_current(&crate::grok_config::get_grok_config_path())
-            .map_err(|_| TakeoverError::Client)?;
-        let old_model = original
-            .as_deref()
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .and_then(|text| text.parse::<toml::Value>().ok())
-            .and_then(|doc| {
-                let name = doc.get("models")?.get("default")?.as_str()?;
-                doc.get("model")?
-                    .get(name)?
-                    .get("model")?
-                    .as_str()
-                    .map(str::to_owned)
-            });
+        let old_model = grok_current_model()?;
         let chosen =
             choose_grok_model(&models, old_model.as_deref()).ok_or(TakeoverError::NoModels)?;
         let token =
@@ -657,7 +692,10 @@ pub(crate) fn prepare_projection(
     Ok(provider)
 }
 
-fn choose_grok_model<'a>(models: &'a [String], previous: Option<&str>) -> Option<&'a str> {
+pub(crate) fn choose_grok_model<'a>(
+    models: &'a [String],
+    previous: Option<&str>,
+) -> Option<&'a str> {
     previous
         .and_then(|old| models.iter().find(|m| m.as_str() == old))
         .or_else(|| models.iter().find(|m| m.to_lowercase().contains("grok")))
@@ -940,6 +978,37 @@ pub(crate) fn managed_client_text(app: &AppType) -> String {
         .unwrap_or_default()
 }
 
+const ROUTE_MODEL_CLIENTS: [AppType; 4] = [
+    AppType::GrokBuild,
+    AppType::ClaudeDesktop,
+    AppType::Claude,
+    AppType::Codex,
+];
+
+/// Gemini uses the proxy directly. Other supported clients also need a local write.
+pub(crate) async fn sync_profile_client(
+    state: &AppState,
+    app: &AppType,
+) -> Result<bool, TakeoverError> {
+    if !is_managed(&state.db, app) {
+        return Ok(false);
+    }
+    if ROUTE_MODEL_CLIENTS.contains(app) {
+        controller::resync_route(state, app)
+            .await
+            .map_err(|_| TakeoverError::Client)?;
+    } else if tier::is_tier2(app) {
+        // A profile change must not implicitly start a stopped proxy.
+        if !state.proxy_service.is_running().await {
+            return Ok(false);
+        }
+        resync_tier2(state, app).await?;
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 pub(crate) fn watch_projection_changes(
     service: crate::services::ProxyService,
     db: std::sync::Arc<crate::Database>,
@@ -956,12 +1025,7 @@ pub(crate) fn watch_projection_changes(
             }
             previous = next;
             // Claude Code 的 /model、Codex 的模型目录也随配置集变化重写。
-            for app in [
-                AppType::GrokBuild,
-                AppType::ClaudeDesktop,
-                AppType::Claude,
-                AppType::Codex,
-            ] {
+            for app in ROUTE_MODEL_CLIENTS {
                 if is_managed(&state.db, &app)
                     && controller::resync_route(&state, &app).await.is_err()
                 {
@@ -1727,7 +1791,10 @@ mod tests {
                 (*name).to_owned(),
                 CatalogModel {
                     groups: vec!["fixture".to_owned()],
-                    wire: BTreeMap::from([("openai-response".to_owned(), "x".to_owned())]),
+                    wire: BTreeMap::from([(
+                        "openai-response".to_owned(),
+                        "openai-response".to_owned(),
+                    )]),
                     compat: BTreeMap::from([("openai-response".to_owned(), Compatibility::Full)]),
                     pricing: serde_json::Value::Null,
                 },

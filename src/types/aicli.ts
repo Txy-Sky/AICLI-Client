@@ -116,6 +116,8 @@ export interface AicliProfileBody {
   allow_fallback: boolean;
   /** 用户排除的模型（不进路由，也不算冲突）。 */
   excluded_models: string[];
+  /** Missing on dynamic presets or legacy plans awaiting a usable catalog. */
+  included_models?: string[];
 }
 
 export interface AicliProfile {
@@ -448,4 +450,49 @@ export interface AicliPayFinished {
   kind: AicliPayKind;
   trade_no: string | null;
   outcome: "success" | "fail" | "unknown" | "closed";
+}
+
+export type AicliProfileChange =
+  | { kind: "browse"; id: string }
+  | { kind: "save"; profile: AicliProfile; target: string | null }
+  | { kind: "apply"; id: string | null; target: string }
+  | { kind: "delete"; id: string; revision: number };
+
+export interface AicliPublishedModel extends AicliModelRoute {
+  client_id: string | null;
+}
+
+export interface AicliClientProfilePreview {
+  app: string;
+  state: string;
+  before: AicliPublishedModel[];
+  after: AicliPublishedModel[];
+  added: string[];
+  removed: string[];
+  changed: string[];
+  affected: boolean;
+  issue: "no_models" | "too_many_models" | "profile_needs_repair" | null;
+}
+
+export interface AicliProfileChangePreview {
+  version: string;
+  can_commit: boolean;
+  routes: AicliModelRoute[];
+  repair: AicliRepairStatus;
+  clients: AicliClientProfilePreview[];
+}
+
+export interface AicliProfileClientSync {
+  app: string;
+  status:
+    | "written"
+    | "proxy_updated"
+    | "future_takeover"
+    | "proxy_stopped"
+    | "write_failed";
+}
+
+export interface AicliProfileCommit {
+  profile_id: string;
+  clients: AicliProfileClientSync[];
 }

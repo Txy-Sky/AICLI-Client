@@ -64,6 +64,10 @@ pub(crate) fn is_codex_auto(model: &str) -> bool {
     model.starts_with("codex-auto-")
 }
 
+pub(crate) fn hidden_from_picker(route: &ModelRoute) -> bool {
+    is_codex_auto(&route.upstream_model) || is_codex_auto(&route.public_model)
+}
+
 fn tags_of<'a>(model: &str, catalog: &'a Catalog) -> Vec<&'a str> {
     catalog
         .models
@@ -471,7 +475,7 @@ pub(crate) fn picker_models(
                 });
             PickerModel {
                 description: describe(&route, catalog, language),
-                hidden: is_codex_auto(&route.upstream_model) || is_codex_auto(&public),
+                hidden: hidden_from_picker(&route),
                 window: context_window(&route.upstream_model, catalog),
                 public,
             }

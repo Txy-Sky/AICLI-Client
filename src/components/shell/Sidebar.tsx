@@ -44,6 +44,7 @@ import {
 } from "@/components/usage/format";
 import { useSidebarStatus } from "@/hooks/useSidebarStatus";
 import {
+  useAicliCatalog,
   useAicliProfiles,
   useAicliTakeoverStatus,
 } from "@/hooks/useAicliProfiles";
@@ -53,6 +54,7 @@ import {
   useAicliPrivacy,
 } from "@/hooks/useAicliAccount";
 import { formatAicliQuota, readAccountQuota } from "@/lib/aicliQuota";
+import { pendingModelIds } from "@/components/aicli/profiles/profileModel";
 import { useAicliPrivacySummary } from "@/hooks/useAicliPrivacyRecords";
 import { useProxyStatusQuery } from "@/lib/query/proxy";
 import {
@@ -249,6 +251,7 @@ function MainDirectory({
   const aicliBound =
     aicliAccount?.state === "bound" || aicliAccount?.state === "needs_rebind";
   const accountCache = useAicliCachedValue("account", aicliBound).data;
+  const modelCatalog = useAicliCatalog(!!profilesView?.profiles.length).data;
   const privacyToday = privacySummary?.total_values ?? 0;
 
   // 选了的项里是 0 的不写（没配定价时金额总是 0）；命中率在今天还没有请求时不写；
@@ -312,10 +315,15 @@ function MainDirectory({
     dot?: boolean;
     title?: string;
   };
-  // 2026-11 改版（设计稿各页的侧栏）：首页、客户端、用量、隐私脱敏、配置集；
+  // 2026-11 改版（设计稿各页的侧栏）：首页、客户端、用量、隐私脱敏、模型方案；
   //「应用」（安装与升级）并入客户端页，侧栏少一项，工具有更新时在「客户端」上打点
   const profileCount =
     (profilesView?.profiles.length ?? 0) + (profilesView?.presets.length ?? 0);
+  const pendingProfileModels = new Set(
+    (profilesView?.profiles ?? []).flatMap((profile) =>
+      pendingModelIds(profile.body, modelCatalog),
+    ),
+  ).size;
   const primary: GlobalItem[] = [
     {
       page: "home",
@@ -368,9 +376,11 @@ function MainDirectory({
       label: t("nav.profiles"),
       icon: Layers,
       trailing:
-        profileCount > 0
-          ? t("nav.profilesCount", { count: profileCount })
-          : undefined,
+        pendingProfileModels > 0
+          ? t("aicli.modelPlans.pendingCount", { count: pendingProfileModels })
+          : profileCount > 0
+            ? t("nav.profilesCount", { count: profileCount })
+            : undefined,
     },
   ];
   const secondary: GlobalItem[] = [

@@ -5,6 +5,8 @@ AICLI Client 是面向 AI 编程客户端的桌面应用，使用 Tauri 2、Rust
 各版本改动见 [CHANGELOG](CHANGELOG.md)。部分客户端仍在等真实环境验收。
 
 应用使用独立目录 `~/.aicli-client`，本地代理默认端口为 `127.0.0.1:15821`。
+
+[模型方案使用说明](docs/model-plans-zh.md)
 路线、账户绑定、隐私处理及客户端接管的目标和进度，分别见
 [改造方案](docs/aicli-client-redesign-plan-v2-zh.md)与[实施清单](docs/aicli-client-implementation-checklist-zh.md)。
 

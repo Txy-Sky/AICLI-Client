@@ -16,11 +16,13 @@ import { Switch } from "@/components/ui/switch";
 import {
   useAicliCatalog,
   useAicliProfiles,
+  useAicliProfilePreview,
   useAicliRoutes,
   useAicliTakeoverStatus,
 } from "@/hooks/useAicliProfiles";
 import { aicliProfileName } from "./profiles/profileName";
-import { AicliProfilesPanel } from "./profiles/AicliProfilesPanel";
+import { ClientModelPlanPicker } from "./profiles/AicliProfilesPanel";
+import { ModelPlanResult, planKey } from "./profiles/ModelPlanReview";
 import { AicliTakeoverDialog } from "./takeover/AicliTakeoverDialog";
 import { resolveClientProfile } from "./takeover/clientProfile";
 import {
@@ -32,6 +34,7 @@ import type {
   AicliCatalog,
   AicliCompatibility,
   AicliModelRoute,
+  AicliProfileClientSync,
 } from "@/types/aicli";
 
 export {
@@ -138,19 +141,26 @@ export function AicliClientPage({
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [profilesOpen, setProfilesOpen] = useState(false);
+  const [profileResult, setProfileResult] = useState<
+    AicliProfileClientSync[] | null
+  >(null);
 
   const { display, conflict, busy } = flow;
   const error = flow.error ?? refreshError;
   const active = display === "active";
 
-  // 本客户端的配置集：客户端专用绑定 > 账户默认 > 推荐预设
+  // 本客户端的模型方案：客户端专用绑定 > 全局默认 > 推荐预设
   const { id: profileId, profile } = resolveClientProfile(
     app,
     account,
     profiles.data,
     routes.data,
   );
-  const profileName = aicliProfileName(t, profile, profileId);
+  const profileName = aicliProfileName(
+    t,
+    profiles.data?.profiles.find((item) => item.id === profileId) ?? profile,
+    profileId,
+  );
   const ownProfile = Boolean(
     profiles.data?.bindings.some(
       (binding) => binding.scope === "app" && binding.scope_key === app,
@@ -159,7 +169,12 @@ export function AicliClientPage({
   const lineId = routes.data?.selected_line_id ?? account?.selected_line_id;
   const lineName = lineId ? t(`aicli.lines.${lineId}`) : "";
   const protocol = protocolForApp(app);
-  const models = profile?.routes ?? [];
+  const clientPreview = useAicliProfilePreview(
+    bound && supported && !!profile ? { kind: "browse", id: profileId } : null,
+  );
+  const models =
+    clientPreview.data?.clients.find((client) => client.app === app)?.after ??
+    [];
   const partialCount = models.filter(
     (route) => compatOf(catalog.data, route, protocol) === "partial",
   ).length;
@@ -315,6 +330,16 @@ export function AicliClientPage({
             </p>
           )}
 
+          {profileResult && (
+            <div role="status">
+              <ModelPlanResult
+                clients={profileResult}
+                changeClients={setProfileResult}
+                dismiss={() => setProfileResult(null)}
+              />
+            </div>
+          )}
+
           {bound && supported && (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div className={card} data-testid="aicli-client-route">
@@ -333,9 +358,7 @@ export function AicliClientPage({
                 )}
               </div>
               <div className={card} data-testid="aicli-client-profile">
-                <span className={cardLabel}>
-                  {t("aicli.client.profileLabel")}
-                </span>
+                <span className={cardLabel}>{t(planKey("title"))}</span>
                 <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                   <span className={cardValue}>{profileName}</span>
                   <span className="text-caption text-fg-3">
@@ -352,9 +375,7 @@ export function AicliClientPage({
                   className={link}
                   onClick={() => setProfilesOpen(true)}
                 >
-                  {ownProfile
-                    ? t("aicli.client.profileChange")
-                    : t("aicli.client.profilePick")}
+                  {t(planKey("changeClientPlan"))}
                 </button>
               </div>
               <div className={card} data-testid="aicli-client-restore">
@@ -449,7 +470,23 @@ export function AicliClientPage({
                 title={t("aicli.client.partialNotice", { count: partialCount })}
               />
             )}
-            {models.length === 0 ? (
+            {clientPreview.isLoading ? (
+              <p role="status">{t(planKey("loading"))}</p>
+            ) : clientPreview.isError ? (
+              <Notice
+                tone="warning"
+                title={t(planKey("catalogError"))}
+                actions={
+                  <Button
+                    type="button"
+                    variant="neutral"
+                    onClick={() => void clientPreview.refetch()}
+                  >
+                    {t(planKey("retry"))}
+                  </Button>
+                }
+              />
+            ) : models.length === 0 ? (
               <p className="m-0 rounded-panel border border-dashed border-border px-4 py-6 text-center text-body text-fg-2">
                 {t("aicli.client.noModels")}
               </p>
@@ -525,10 +562,13 @@ export function AicliClientPage({
       </div>
 
       <AicliTakeoverDialog flow={flow} />
-      <AicliProfilesPanel
-        isOpen={profilesOpen}
-        onClose={() => setProfilesOpen(false)}
-      />
+      {profilesOpen && (
+        <ClientModelPlanPicker
+          app={app}
+          close={() => setProfilesOpen(false)}
+          onSaved={setProfileResult}
+        />
+      )}
     </div>
   );
 }

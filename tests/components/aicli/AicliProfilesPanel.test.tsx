@@ -1,7 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AicliProfilesPanel } from "@/components/aicli/profiles/AicliProfilesPanel";
-import { PROFILE_ERROR_KEYS } from "@/components/aicli/profiles/AicliProfileEditor";
 import type {
   AicliCatalog,
   AicliProfile,
@@ -9,6 +8,9 @@ import type {
   AicliRoutesView,
 } from "@/types/aicli";
 import { renderWithQueryClient } from "../../utils/testQueryClient";
+
+import i18n from "i18next";
+import zh from "@/i18n/locales/zh.json";
 
 const invokeMock = vi.fn();
 
@@ -134,6 +136,8 @@ function respond(patch: Record<string, unknown> = {}) {
     aicli_get_routes: routes(),
     aicli_get_catalog: catalog,
     aicli_takeover_status: [],
+    aicli_preview_profile_change: preview,
+    aicli_commit_profile_change: { profile_id: "mine", clients: [] },
     ...patch,
   };
   invokeMock.mockImplementation(async (command: string, args?: unknown) => {
@@ -149,437 +153,280 @@ const open = () =>
     <AicliProfilesPanel isOpen onClose={() => undefined} />,
   );
 
-async function editFromPreset() {
-  fireEvent.click(
-    within(await screen.findByTestId("aicli-preset-recommended")).getByRole(
-      "button",
-      {
-        name: "aicli.profiles.newFromPreset",
-      },
-    ),
-  );
-  return screen.findByTestId("aicli-profile-editor");
+const preview = {
+  version: "revision",
+  can_commit: true,
+  clients: [
+    {
+      app: "codex",
+      state: "active",
+      affected: true,
+      before: routes().profiles[0].routes,
+      after: routes().profiles[1].routes,
+      added: [],
+      removed: ["shared"],
+      changed: [],
+    },
+  ],
+};
+const click = async (name: string) =>
+  fireEvent.click(await screen.findByRole("button", { name }));
+const action = (key: string) => click("aicli.modelPlans." + key);
+const selectMine = async () =>
+  fireEvent.click(await screen.findByTestId("aicli-profile-mine"));
+const calls = (command: string) =>
+  invokeMock.mock.calls
+    .filter(([name]) => name === command)
+    .map(([, args]) => args);
+const changes = () =>
+  calls("aicli_preview_profile_change").map((args) => args.change);
+const commits = () => calls("aicli_commit_profile_change");
+async function confirm(key: string) {
+  const button = await screen.findByRole("button", {
+    name: "aicli.modelPlans." + key,
+  });
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(commits()).toEqual([]);
+  fireEvent.click(button);
+  await waitFor(() => expect(commits()).toHaveLength(1));
 }
-
 beforeEach(() => {
   invokeMock.mockReset();
+  respond();
 });
 
-describe("AicliProfilesPanel — list", () => {
-  it("says profiles stay on this device and shows presets read only", async () => {
-    respond();
+describe("model plans", () => {
+  it("shows localized, read-only presets and browses without applying", async () => {
     open();
     expect(
-      await screen.findByText("aicli.profiles.localOnly"),
-    ).toBeInTheDocument();
-    const presetRow = await screen.findByTestId("aicli-preset-recommended");
-    expect(
-      within(presetRow).getByText("aicli.profiles.readOnly"),
-    ).toBeInTheDocument();
-    expect(
-      within(presetRow).queryByRole("button", { name: "aicli.profiles.edit" }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(presetRow).queryByRole("button", {
-        name: "aicli.profiles.delete",
-      }),
-    ).not.toBeInTheDocument();
+      await screen.findByTestId("aicli-preset-recommended"),
+    ).toHaveTextContent("aicli.profiles.presets.recommended.name");
+    expect(screen.getByText(/aicli.profiles.localOnly/)).toBeInTheDocument();
+    expect(screen.queryByText("aicli.profiles.edit")).toBeNull();
+    expect(screen.queryByText("aicli.profiles.delete")).toBeNull();
+    expect(await screen.findByText("shared")).toBeInTheDocument();
+    await selectMine();
+    expect(screen.queryByText("shared")).toBeNull();
+    expect(screen.getByText("unique")).toBeInTheDocument();
+    expect(screen.getByText("aicli.profiles.notInUse")).toBeInTheDocument();
+    expect(commits()).toEqual([]);
+    expect(calls("aicli_set_active_profile")).toEqual([]);
   });
-
-  it("shows system presets by their translated names, not their ids", async () => {
-    respond();
-    open();
-    const presetRow = await screen.findByTestId("aicli-preset-recommended");
-    expect(
-      within(presetRow).getByRole("heading", {
-        name: "aicli.profiles.presets.recommended.name",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      within(presetRow).getByText("aicli.profiles.presets.recommended.desc"),
-    ).toBeInTheDocument();
-    expect(
-      within(presetRow).queryByText("recommended"),
-    ).not.toBeInTheDocument();
-    // 我的配置集用自己的名字，没有预设说明
-    const mineRow = screen.getByTestId("aicli-profile-mine");
-    expect(
-      within(mineRow).getByRole("heading", { name: "我的" }),
-    ).toBeInTheDocument();
-  });
-
-  it("shows the preset's model differences against the default profile", async () => {
+  it("shows repair warnings on the actual global default", async () => {
     respond({
       aicli_get_profiles: view({
         bindings: [{ scope: "global", scope_key: "", profile_id: "mine" }],
       }),
+      aicli_get_routes: routes(true),
     });
     open();
-    fireEvent.click(
-      within(await screen.findByTestId("aicli-preset-recommended")).getByRole(
-        "button",
-        { name: "aicli.profiles.viewDiff" },
-      ),
-    );
     expect(
-      await screen.findByTestId("aicli-diff-only-preset"),
-    ).toHaveTextContent("shared");
-    expect(screen.getByTestId("aicli-diff-only-other")).toHaveTextContent("—");
-    // 有关闭按钮（点遮罩不关），关得掉
-    fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "common.close",
-      }),
-    );
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-  });
-
-  it("offers no diff for the preset that is already the default", async () => {
-    respond();
-    open();
-    const presetCard = await screen.findByTestId("aicli-preset-recommended");
-    // 默认就是推荐：自己和自己比没有意义；预设也不能删
-    expect(
-      within(presetCard).queryByRole("button", {
-        name: "aicli.profiles.viewDiff",
-      }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(presetCard).queryByRole("button", {
-        name: "aicli.profiles.delete",
-      }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("sets a user profile as default from its card", async () => {
-    respond({ aicli_set_active_profile: undefined });
-    open();
-    const row = await screen.findByTestId("aicli-profile-mine");
-    // 已经是默认的那份不再提供「设为默认」
-    expect(
-      within(screen.getByTestId("aicli-preset-recommended")).queryByRole(
-        "button",
-        { name: "aicli.profiles.setDefault" },
-      ),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      within(row).getByRole("button", { name: "aicli.profiles.setDefault" }),
-    );
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("aicli_set_active_profile", {
-        scope: "global",
-        scopeKey: "",
-        id: "mine",
-      }),
-    );
-  });
-
-  it("picks the global default and a client's own profile under who uses which", async () => {
-    respond({
-      aicli_set_active_profile: undefined,
-      aicli_get_profiles: view({
-        bindings: [{ scope: "app", scope_key: "claude", profile_id: "mine" }],
-      }),
-    });
-    open();
-    const global = within(
-      await screen.findByTestId("aicli-scope-global"),
-    ).getByRole("combobox");
-    await waitFor(() => expect(global).toHaveValue("recommended"));
-    fireEvent.change(global, { target: { value: "mine" } });
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("aicli_set_active_profile", {
-        scope: "global",
-        scopeKey: "",
-        id: "mine",
-      }),
-    );
-
-    // 没有单独指定的客户端显示「跟随默认」，可以指定一份
-    const codex = within(screen.getByTestId("aicli-scope-codex")).getByRole(
-      "combobox",
-    );
-    expect(codex).toHaveValue("");
-    await waitFor(() => expect(codex).toBeEnabled());
-    fireEvent.change(codex, { target: { value: "mine" } });
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("aicli_set_active_profile", {
-        scope: "app",
-        scopeKey: "codex",
-        id: "mine",
-      }),
-    );
-
-    // 已单独指定的客户端可以改回跟随默认（清除该作用域）
-    const claude = within(screen.getByTestId("aicli-scope-claude")).getByRole(
-      "combobox",
-    );
-    expect(claude).toHaveValue("mine");
-    await waitFor(() => expect(claude).toBeEnabled());
-    fireEvent.change(claude, { target: { value: "" } });
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("aicli_set_active_profile", {
-        scope: "app",
-        scopeKey: "claude",
-        id: null,
-      }),
-    );
-  });
-
-  it("names the taken-over clients that actually use each profile", async () => {
-    respond({
-      aicli_takeover_status: [
-        { app: "claude", state: "active", taken_over_at: 1 },
-        { app: "codex", state: "active", taken_over_at: 1 },
-        { app: "gemini", state: "inactive", taken_over_at: null },
-      ],
-      aicli_get_profiles: view({
-        bindings: [
-          { scope: "app", scope_key: "codex", profile_id: "mine" },
-          { scope: "app", scope_key: "gemini", profile_id: "mine" },
-        ],
-      }),
-    });
-    open();
-    const presetCard = await screen.findByTestId("aicli-preset-recommended");
-    // Claude Code 跟随默认（推荐）；Codex 单独指定；Gemini 指定了但没接管，不算在用
-    await within(presetCard).findByText("aicli.profiles.inUse");
-    expect(within(presetCard).getByText("Claude Code")).toBeInTheDocument();
-    expect(within(presetCard).queryByText("Codex")).not.toBeInTheDocument();
-    const mineCard = screen.getByTestId("aicli-profile-mine");
-    expect(within(mineCard).getByText("Codex")).toBeInTheDocument();
-    expect(within(mineCard).queryByText("Gemini CLI")).not.toBeInTheDocument();
-    expect(
-      within(screen.getByTestId("aicli-scope-claude")).getByText(
-        "aicli.profiles.clientActive",
-      ),
+      await screen.findByText("aicli.profiles.needsRepairTitle"),
     ).toBeInTheDocument();
     expect(
-      within(screen.getByTestId("aicli-scope-gemini")).getByText(
-        "aicli.profiles.clientInactive",
-      ),
+      screen.getByText("aicli.profiles.needsRepairBody"),
     ).toBeInTheDocument();
   });
-
-  it("says so when no client is using a profile", async () => {
-    respond();
+  it("previews the client projection independently of the full list", async () => {
     open();
-    const mineCard = await screen.findByTestId("aicli-profile-mine");
+    const picker = await screen.findByLabelText(
+      /aicli.modelPlans.clientPreview/,
+    );
+    fireEvent.change(picker, { target: { value: "codex" } });
     expect(
-      within(mineCard).getByText("aicli.profiles.notInUse"),
+      await screen.findByText("aicli.modelPlans.clientNotes.codex"),
     ).toBeInTheDocument();
+    expect(screen.queryByText("shared")).toBeNull();
+    expect(changes()).toContainEqual({ kind: "browse", id: "recommended" });
+    expect(commits()).toEqual([]);
   });
-
-  it("deletes a user profile only after confirming", async () => {
-    respond({ aicli_delete_profile: undefined });
-    open();
-    const row = await screen.findByTestId("aicli-profile-mine");
-    fireEvent.click(
-      within(row).getByRole("button", { name: "aicli.profiles.delete" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    expect(invokeMock).not.toHaveBeenCalledWith(
-      "aicli_delete_profile",
-      expect.anything(),
-    );
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "aicli.profiles.delete" }),
-    );
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("aicli_delete_profile", {
-        id: "mine",
-        revision: 4,
-      }),
-    );
-  });
-
-  it("names the clients that fall back to the default when deleting", async () => {
+  it.each(["global", "codex", "dsh", "omp"])(
+    "reviews model differences before applying to %s",
+    async (target) => {
+      open();
+      await selectMine();
+      await action("applyTo");
+      fireEvent.change(
+        within(await screen.findByRole("dialog")).getByRole("combobox"),
+        { target: { value: target } },
+      );
+      await action("reviewChanges");
+      expect(await screen.findByText("− shared")).toBeInTheDocument();
+      await confirm("confirmApply");
+      expect(commits()[0]).toEqual({
+        version: "revision",
+        change: { kind: "apply", target, id: "mine" },
+      });
+    },
+  );
+  it("restores only the selected override", async () => {
     respond({
       aicli_get_profiles: view({
         bindings: [{ scope: "app", scope_key: "codex", profile_id: "mine" }],
       }),
     });
     open();
+    fireEvent.click(await screen.findByText("aicli.modelPlans.exceptions"));
+    await action("restoreDefault");
+    await confirm("confirmApply");
+    expect(commits()[0].change).toEqual({
+      kind: "apply",
+      target: "codex",
+      id: null,
+    });
+  });
+  it("shows deletion fallback and checks revision", async () => {
+    open();
+    await selectMine();
+    await click("aicli.profiles.delete");
+    expect(
+      await screen.findByText(/aicli.profiles.deleteFallback/),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("dialog")).getByText("Codex"),
+    ).toBeInTheDocument();
+    await confirm("confirmDelete");
+    expect(commits()[0].change).toEqual({
+      kind: "delete",
+      id: "mine",
+      revision: 4,
+    });
+  });
+  it("limits bulk enabling to matching rows and records other current models as skipped", async () => {
+    open();
+    await screen.findByTestId("aicli-preset-recommended");
+    await action("new");
+    fireEvent.change(screen.getByLabelText("aicli.profiles.name"), {
+      target: { value: "Focused" },
+    });
+    fireEvent.change(screen.getByLabelText("aicli.modelPlans.search"), {
+      target: { value: "UNIQ" },
+    });
+    await action("enableShown");
+    await click("aicli.profiles.save");
+    await confirm("confirmSave");
+    expect(commits()[0].change).toMatchObject({
+      kind: "save",
+      target: null,
+      profile: {
+        name: "Focused",
+        revision: 0,
+        body: { included_models: ["unique"], excluded_models: ["shared"] },
+      },
+    });
+  });
+  it("retains preset origin and priority changes on save and apply", async () => {
+    open();
+    await action("copy");
+    fireEvent.click(screen.getByText("aicli.modelPlans.advanced"));
     fireEvent.click(
-      within(await screen.findByTestId("aicli-profile-mine")).getByRole(
-        "button",
-        { name: "aicli.profiles.delete" },
-      ),
+      screen.getAllByRole("button", { name: "aicli.profiles.moveUp" })[1],
     );
-    const users = within(await screen.findByRole("dialog")).getByTestId(
-      "aicli-delete-users",
-    );
-    expect(within(users).getByText("Codex")).toBeInTheDocument();
-    expect(
-      within(users).getByText("aicli.profiles.deleteFallback"),
-    ).toBeInTheDocument();
-  });
-
-  it("says no client is set to it when deleting an unused profile", async () => {
-    respond();
-    open();
-    fireEvent.click(
-      within(await screen.findByTestId("aicli-profile-mine")).getByRole(
-        "button",
-        { name: "aicli.profiles.delete" },
-      ),
-    );
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByText("aicli.profiles.deleteNoUsers"),
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).queryByTestId("aicli-delete-users"),
-    ).not.toBeInTheDocument();
-  });
-
-  it("lists missing groups and affected models when a profile needs repair", async () => {
-    respond({ aicli_get_routes: routes(true) });
-    open();
-    const row = await screen.findByTestId("aicli-profile-mine");
-    expect(
-      await within(row).findByText("aicli.profiles.needsRepairTitle"),
-    ).toBeInTheDocument();
-    expect(
-      within(row).getByText("aicli.profiles.needsRepairBody"),
-    ).toBeInTheDocument();
-  });
-});
-
-describe("AicliProfileEditor — conflicts and saving", () => {
-  it("a copy of a preset starts with its multi-group models confirmed by group order", async () => {
-    respond({
-      aicli_save_profile: (args: unknown) =>
-        (args as { profile: AicliProfile }).profile,
-    });
-    open();
-    const editor = await editFromPreset();
-    // 复制即确认预设的分组顺序（与后端 copy_preset 一致），不再满屏「冲突：未处理」
-    expect(within(editor).getByTestId("aicli-preview-shared")).toHaveAttribute(
-      "data-status",
-      "confirmed",
-    );
-    expect(
-      within(editor).queryByText("aicli.profiles.pendingConflicts"),
-    ).not.toBeInTheDocument();
-    const save = within(editor).getByRole("button", {
-      name: "aicli.profiles.save",
-    });
-    expect(save).toBeEnabled();
-    fireEvent.click(save);
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith(
-        "aicli_save_profile",
-        expect.anything(),
-      ),
-    );
-    const saved = invokeMock.mock.calls.find(
-      ([c]) => c === "aicli_save_profile",
-    )![1] as {
-      profile: AicliProfile;
-    };
-    expect(saved.profile).toMatchObject({
-      source: "system_copy",
-      preset_id: "recommended",
-      revision: 0,
-      name: "aicli.profiles.copyName",
-    });
-    expect(saved.profile.body.resolved_conflicts).toEqual(["shared"]);
-  });
-
-  it("resolves a conflict by excluding the model or picking one source", async () => {
-    respond();
-    open();
-    const editor = await editFromPreset();
-    const choice = within(editor).getByRole("combobox", {
-      name: "aicli.profiles.choiceFor",
-    });
-    fireEvent.change(choice, { target: { value: "exclude" } });
-    expect(within(editor).getByTestId("aicli-preview-shared")).toHaveAttribute(
-      "data-status",
-      "excluded",
-    );
-    expect(
-      within(editor).getByRole("button", { name: "aicli.profiles.save" }),
-    ).toBeEnabled();
-    fireEvent.change(choice, { target: { value: "source:cheap" } });
-    expect(within(editor).getByTestId("aicli-preview-shared")).toHaveAttribute(
-      "data-status",
-      "bound",
-    );
-  });
-
-  it("reorders groups with the move buttons", async () => {
-    respond();
-    open();
-    const editor = await editFromPreset();
-    const groups = () =>
-      within(editor)
-        .getAllByTestId(/^aicli-group-/)
-        .map((item) => item.getAttribute("data-testid"));
-    expect(groups()).toEqual(["aicli-group-mid", "aicli-group-cheap"]);
-    fireEvent.click(
-      within(within(editor).getByTestId("aicli-group-cheap")).getByRole(
-        "button",
-        {
-          name: "aicli.profiles.moveUp",
+    await action("saveApply");
+    await action("reviewChanges");
+    await confirm("confirmApply");
+    expect(commits()[0].change).toMatchObject({
+      kind: "save",
+      target: "global",
+      profile: {
+        source: "system_copy",
+        preset_id: "recommended",
+        revision: 0,
+        body: {
+          selected_groups: ["cheap", "mid"],
+          resolved_conflicts: ["shared"],
+          included_models: ["shared", "unique"],
         },
-      ),
-    );
-    expect(groups()).toEqual(["aicli-group-cheap", "aicli-group-mid"]);
+      },
+    });
   });
-
-  it("shows where models land and moves a cheaper group ahead in one click", async () => {
-    respond();
+  it("keeps a dirty draft on cancel until discard is confirmed", async () => {
     open();
-    const editor = await editFromPreset();
-    // 顺序 mid（×1）→ cheap（×0.5）：两个模型都落在 mid，其中 shared 在 cheap 更便宜
-    const mid = within(editor).getByTestId("aicli-landing-mid");
+    await action("copy");
+    await action("disableShown");
+    await click("aicli.profiles.cancel");
     expect(
-      within(mid).getByText("aicli.profiles.landingCheaper"),
+      await screen.findByText("aicli.modelPlans.discardTitle"),
     ).toBeInTheDocument();
-    expect(
-      within(editor).queryByTestId("aicli-landing-cheap"),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      within(mid).getByRole("button", { name: "aicli.profiles.landingMoveUp" }),
-    );
-    expect(
-      within(editor)
-        .getAllByTestId(/^aicli-group-/)
-        .map((item) => item.getAttribute("data-testid")),
-    ).toEqual(["aicli-group-cheap", "aicli-group-mid"]);
-    expect(
-      within(editor).getByTestId("aicli-landing-cheap"),
-    ).toBeInTheDocument();
-    expect(
-      within(editor).queryByText("aicli.profiles.landingCheaper"),
-    ).not.toBeInTheDocument();
+    await action("discard");
+    expect(screen.queryByTestId("aicli-profile-editor")).toBeNull();
+    expect(commits()).toEqual([]);
   });
-
-  it.each(Object.entries(PROFILE_ERROR_KEYS))(
-    "shows a message for the %s validation error",
-    async (code, key) => {
+  it.each(["addSelected", "skipAll", "later"])(
+    "handles a new model batch with %s",
+    async (decision) => {
       respond({
-        aicli_save_profile: () => {
-          throw { code, message: code };
-        },
+        aicli_get_profiles: view({
+          profiles: [
+            { ...mine, body: { ...mine.body, included_models: ["unique"] } },
+          ],
+        }),
       });
       open();
-      const editor = await editFromPreset();
-      fireEvent.click(
-        within(editor).getByRole("button", {
-          name: "aicli.profiles.confirmAll",
-        }),
+      await selectMine();
+      await action("reviewNew");
+      await action(decision);
+      if (decision === "later") {
+        expect(changes()).toEqual([]);
+        expect(commits()).toEqual([]);
+        return;
+      }
+      await confirm("confirmSave");
+      expect(commits()[0].change.profile.body).toMatchObject(
+        decision === "skipAll"
+          ? { included_models: ["unique"], excluded_models: ["shared"] }
+          : { included_models: ["shared", "unique"], excluded_models: [] },
       );
-      fireEvent.click(
-        within(editor).getByRole("button", { name: "aicli.profiles.save" }),
-      );
-      expect(
-        await within(editor).findByText(`aicli.profiles.errors.${key}`),
-      ).toBeInTheDocument();
     },
   );
+  it.each([
+    "duplicate_alias",
+    "revision_conflict",
+    "missing_groups",
+    "too_many_groups",
+    "invalid_profile",
+    "read_only",
+    "needs_repair",
+  ])("blocks invalid previews for %s", async (code) => {
+    const key = "aicli.modelPlans.errors." + code;
+    const message =
+      zh.aicli.modelPlans.errors[
+        code as keyof typeof zh.aicli.modelPlans.errors
+      ];
+    i18n.addResource("zh", "translation", key, message);
+    respond({
+      aicli_preview_profile_change: () => {
+        throw { code, message: code };
+      },
+    });
+    open();
+    await action("copy");
+    await click("aicli.profiles.save");
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(
+      screen.getByText("aicli.modelPlans.confirmSave").closest("button"),
+    ).toBeDisabled();
+    expect(commits()).toEqual([]);
+  });
+  it("retries just the failed client without recommitting", async () => {
+    respond({
+      aicli_commit_profile_change: {
+        profile_id: "mine",
+        clients: [
+          { app: "opencode", status: "write_failed" },
+          { app: "codex", status: "proxy_updated" },
+        ],
+      },
+      aicli_retry_profile_client: { app: "opencode", status: "written" },
+    });
+    open();
+    await selectMine();
+    await action("applyTo");
+    await action("reviewChanges");
+    await confirm("confirmApply");
+    await action("retry");
+    expect(await screen.findByText(/status.written/)).toBeInTheDocument();
+    expect(calls("aicli_retry_profile_client")).toEqual([{ app: "opencode" }]);
+    expect(commits()).toHaveLength(1);
+  });
 });

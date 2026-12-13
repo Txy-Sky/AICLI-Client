@@ -1620,3 +1620,209 @@ async fn privacy_events_validate_the_category_and_clear_everything() {
         .items
         .is_empty());
 }
+
+#[tokio::test]
+async fn model_plan_preview_is_read_only_and_save_with_binding_is_atomic() {
+    let fixture = Fixture::new();
+    fixture.seed_bound(7, ACCESS);
+    let services = &fixture.services;
+    let db = &fixture.db;
+    let store = ProfileStore::new(db.clone());
+    let groups = json!({"data":{"fixture":{"ratio":1}}});
+    let pricing = json!({"data":[{"model_name":"alpha","enable_groups":["fixture"],"supported_endpoint_types":["anthropic","openai-response"]}],"auto_groups":["fixture"]});
+    let catalog = Catalog::from_snapshots(&groups, &pricing).unwrap();
+    {
+        let conn = db.conn.lock().unwrap();
+        for (kind, value) in [("groups", groups), ("pricing", pricing)] {
+            conn.execute("INSERT INTO aicli_cache(kind,fingerprint,fetched_at,body_json) VALUES(?1,'x',1,?2)",rusqlite::params![kind,value.to_string()]).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO aicli_scope_binding VALUES('global','','recommended')",
+            [],
+        )
+        .unwrap();
+    }
+    let mut plan = profiles::preset("recommended", &catalog).unwrap();
+    plan.id = "focused".into();
+    plan.name = "Focused".into();
+    plan.source = "user".into();
+    plan.body.included_models = Some(Vec::new());
+    let change = || ProfileChange::Save {
+        profile: Box::new(plan.clone()),
+        target: Some("codex".into()),
+    };
+    let preview =
+        || serde_json::to_value(services.preview_profile_change(&change()).unwrap()).unwrap();
+    let initial = preview();
+    let apps: Vec<_> = initial["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|client| client["app"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        apps,
+        [
+            "claude",
+            "codex",
+            "gemini",
+            "grokbuild",
+            "claude-desktop",
+            "opencode",
+            "openclaw",
+            "hermes",
+            "pi",
+            "mcode",
+            "kimi",
+            "dsh",
+            "omp"
+        ]
+    );
+    assert_eq!(initial["clients"][1]["removed"], json!(["alpha"]));
+    assert!(store.list().unwrap().is_empty());
+    assert!(store.baseline("recommended").unwrap().is_none());
+    db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE aicli_scope_binding SET profile_id='low_cost'", [])
+        .unwrap();
+    let result = services
+        .commit_profile_change(change(), initial["version"].as_str().unwrap().into())
+        .await;
+    assert_eq!(result.err().unwrap().code, "profile_preview_changed");
+    let version = preview()["version"].as_str().unwrap().to_owned();
+    db.conn.lock().unwrap().execute_batch("CREATE TRIGGER fail_assignment BEFORE INSERT ON aicli_scope_binding BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(services
+        .commit_profile_change(change(), version.clone())
+        .await
+        .is_err());
+    assert!(store.list().unwrap().is_empty());
+    assert!(store.baseline("focused").unwrap().is_none());
+    db.conn
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_assignment")
+        .unwrap();
+    let result = services
+        .commit_profile_change(change(), version)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap()["clients"],
+        json!([{"app":"codex","status":"future_takeover"}])
+    );
+    assert_eq!(store.list().unwrap()[0].revision, 1);
+    assert_eq!(services.get_profiles().unwrap().bindings.len(), 2);
+}
+
+#[test]
+fn model_plan_preview_matches_client_pickers_and_tier2_bindings() {
+    let fixture = Fixture::new();
+    fixture.seed_bound(7, ACCESS);
+    let groups = json!({"data":{"fixture":{"ratio":1}}});
+    let models = [
+        "codex-auto-review",
+        "claude-test",
+        "gpt-test",
+        "first",
+        "gpt-image-test",
+    ]
+    .map(|name| {
+        json!({
+            "model_name":name, "enable_groups":["fixture"],
+            "supported_endpoint_types":["openai-response","anthropic","openai"],
+            "tags": match name {"first"=>"推荐","claude-test"=>"1M",_=>""}
+        })
+    });
+    let pricing = json!({"data":models,"auto_groups":["fixture"]});
+    {
+        let conn = fixture.db.conn.lock().unwrap();
+        for (kind, value) in [("groups", groups), ("pricing", pricing)] {
+            conn.execute("INSERT INTO aicli_cache(kind,fingerprint,fetched_at,body_json) VALUES(?1,'fixture',1,?2)",rusqlite::params![kind,value.to_string()]).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO aicli_scope_binding VALUES('app','dsh','low_cost')",
+            [],
+        )
+        .unwrap();
+    }
+    let preview = |change| {
+        serde_json::to_value(fixture.services.preview_profile_change(&change).unwrap()).unwrap()
+    };
+    let snapshot = AicliRuntime::new(fixture.db.clone())
+        .cached_projection()
+        .unwrap();
+    let browse = preview(ProfileChange::Browse {
+        id: "recommended".into(),
+    });
+    for app in [AppType::Claude, AppType::Codex] {
+        let client = browse["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["app"] == app.as_str())
+            .unwrap();
+        let shown: Vec<_> = client["after"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["client_id"].as_str().unwrap().to_owned())
+            .collect();
+        let seed = crate::aicli::seed::clone_for(&app, "main", "openai").unwrap();
+        let projection = takeover::prepare_projection(&fixture.db, &app, &snapshot, seed).unwrap();
+        let actual: Vec<String> = if app == AppType::Claude {
+            assert_eq!(shown[1], "aicli-claude-claude-test[1M]");
+            projection
+                .meta
+                .unwrap()
+                .aicli_claude_picker
+                .unwrap()
+                .options
+                .into_iter()
+                .map(|o| o.id)
+                .collect()
+        } else {
+            assert_eq!(shown[1], "gpt-test");
+            let catalog = projection.settings_config["modelCatalog"]["models"]
+                .as_array()
+                .unwrap();
+            assert!(catalog
+                .iter()
+                .any(|m| m["model"] == "codex-auto-review" && m["hidden"] == true));
+            catalog
+                .iter()
+                .filter(|m| m["hidden"] == false)
+                .map(|m| m["model"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(shown, actual);
+        assert_eq!(shown.len(), 4);
+    }
+    let global = preview(ProfileChange::Apply {
+        id: Some("low_cost".into()),
+        target: "global".into(),
+    });
+    for client in global["clients"].as_array().unwrap() {
+        assert_eq!(client["affected"], client["app"] != "dsh");
+    }
+    let restore = preview(ProfileChange::Apply {
+        id: None,
+        target: "dsh".into(),
+    });
+    let affected: Vec<_> = restore["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["affected"] == true)
+        .collect();
+    assert_eq!(affected.len(), 1);
+    assert_eq!(affected[0]["app"], "dsh");
+    assert_eq!(affected[0]["after"].as_array().unwrap().len(), 5);
+    assert!(fixture
+        .services
+        .preview_profile_change(&ProfileChange::Apply {
+            id: None,
+            target: "agy".into()
+        })
+        .is_err());
+}

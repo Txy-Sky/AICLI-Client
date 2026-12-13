@@ -13,6 +13,7 @@ export const aicliKeys = {
   catalog: ["aicli", "catalog"] as const,
   routes: ["aicli", "routes"] as const,
   profiles: ["aicli", "profiles"] as const,
+  profilePreview: ["aicli", "profile-preview"] as const,
   takeover: ["aicli", "takeover"] as const,
   usageSummary: ["aicli", "usage", "summary"] as const,
   requestBill: (requestId: string) =>
@@ -42,6 +43,7 @@ export function keysForDataKind(
       aicliKeys.catalog,
       aicliKeys.routes,
       aicliKeys.profiles,
+      aicliKeys.profilePreview,
     ];
   }
   if (kind.startsWith("usage:")) {

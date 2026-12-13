@@ -200,6 +200,7 @@ pub fn list_models(
     runtime: &AicliRuntime,
     app: &AppType,
     headers: &HeaderMap,
+    protocol: &str,
 ) -> Result<Option<Vec<String>>, ResolveError> {
     if !runtime.bound_for_routing()? {
         return Ok(None);
@@ -231,12 +232,15 @@ pub fn list_models(
             .profiles
             .get(&selected)
             .map(|entry| {
-                entry
-                    .compiled
-                    .routes
-                    .iter()
-                    .map(|route| route.public_model.clone())
-                    .collect()
+                super::takeover::client_routes(
+                    &entry.compiled,
+                    snapshot.catalog.as_ref(),
+                    app,
+                    protocol,
+                )
+                .into_iter()
+                .map(|route| route.public_model.clone())
+                .collect()
             })
             .unwrap_or_default(),
     ))

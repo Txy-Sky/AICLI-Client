@@ -390,7 +390,7 @@ fn copied_and_reset_presets_confirm_only_current_conflicts_and_keep_preset_route
 }
 
 #[test]
-fn new_catalog_conflict_does_not_block_compile_but_next_save_requires_confirmation() {
+fn copied_plan_keeps_new_catalog_models_pending_until_selected() {
     let store = ProfileStore::new(Arc::new(Database::memory().unwrap()));
     let profile = store
         .copy_preset("recommended", "copy", "Copy", &catalog())
@@ -401,12 +401,19 @@ fn new_catalog_conflict_does_not_block_compile_but_next_save_requires_confirmati
     changed.models.insert("new-conflict".into(), model);
     let compiled = store.compile(&profile, &changed, 3).unwrap();
     assert!(!compiled.repair.needs_repair);
-    assert!(compiled
+    assert!(!compiled
         .routes
         .iter()
         .any(|r| r.public_model == "new-conflict"));
+    let mut updated = store.save(&profile, &changed).unwrap();
+    updated
+        .body
+        .included_models
+        .as_mut()
+        .unwrap()
+        .push("new-conflict".into());
     assert_eq!(
-        store.save(&profile, &changed),
+        store.save(&updated, &changed),
         Err(ProfileError::UnresolvedConflicts(vec![
             "new-conflict".into()
         ]))
@@ -603,4 +610,76 @@ fn bodies_saved_before_exclusions_existed_still_parse() {
     }))
     .unwrap();
     assert!(body.excluded_models.is_empty());
+}
+
+#[test]
+fn migrate_v25_freezes_only_valid_catalog_and_preserves_dormant_aliases() {
+    for cached in [false, true] {
+        let db = Arc::new(Database::memory().unwrap());
+        let store = ProfileStore::new(db.clone());
+        let mut old = user();
+        old.body.excluded_models.push("unique".into());
+        old.body.model_bindings.push(ModelBinding {
+            model: "offline".into(),
+            source_group: Some("mid".into()),
+            alias: Some("alias".into()),
+        });
+        let mut saved = store.save(&user(), &catalog()).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE aicli_profile SET body_json=?1",
+                [serde_json::to_string(&old.body).unwrap()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO aicli_scope_binding VALUES('app','codex','p1')",
+                [],
+            )
+            .unwrap();
+            if cached {
+                for (kind, value) in [
+                    ("groups", json!({"data":{"mid":{"ratio":1}}})),
+                    (
+                        "pricing",
+                        json!({"data":[{"model_name":"shared","enable_groups":["mid"],"supported_endpoint_types":["openai"]}]}),
+                    ),
+                ] {
+                    conn.execute("INSERT INTO aicli_cache(kind,fingerprint,fetched_at,body_json) VALUES(?1,'x',1,?2)",params![kind,value.to_string()]).unwrap();
+                }
+            }
+            Database::set_user_version(&conn, 25).unwrap();
+            Database::apply_schema_migrations_on_conn(&conn).unwrap();
+            assert_eq!(Database::get_user_version(&conn).unwrap(), 26);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT profile_id FROM aicli_scope_binding WHERE scope_key='codex'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "p1"
+            );
+        }
+        assert_eq!(
+            store.list().unwrap()[0].body.included_models.is_some(),
+            cached
+        );
+        initialize_profile_selections(&db.conn.lock().unwrap(), &catalog()).unwrap();
+        initialize_profile_selections(&db.conn.lock().unwrap(), &catalog()).unwrap();
+        saved.body = old.body;
+        saved.body.included_models = Some(vec!["offline".into(), "shared".into()]);
+        assert_eq!(store.list().unwrap(), vec![saved.clone()]);
+        let mut restored = catalog();
+        restored
+            .models
+            .insert("offline".into(), restored.models["unique"].clone());
+        let visible = compile(&saved, &restored, 3).unwrap();
+        assert!(visible.iter().any(|r| r.public_model == "alias"));
+        saved.body.included_models = Some(vec!["shared".into()]);
+        saved.body.excluded_models.push("offline".into());
+        let visible = compile(&saved, &restored, 3).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].public_model, "shared");
+    }
 }

@@ -1,6 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { aicliApi } from "@/lib/api/aicli";
-import type { AicliProfile, AicliProfileScope } from "@/types/aicli";
+import type {
+  AicliProfile,
+  AicliProfileChange,
+  AicliProfileScope,
+} from "@/types/aicli";
 import { aicliKeys } from "./aicliKeys";
 
 /** 配置集列表（用户配置集 + 系统预设 + 作用域绑定）。只存本机，不跨设备同步。 */
@@ -40,7 +44,34 @@ function useInvalidateProfiles() {
       queryClient.invalidateQueries({ queryKey: aicliKeys.profiles }),
       queryClient.invalidateQueries({ queryKey: aicliKeys.routes }),
       queryClient.invalidateQueries({ queryKey: aicliKeys.account }),
+      queryClient.invalidateQueries({ queryKey: aicliKeys.profilePreview }),
     ]);
+}
+
+export function useAicliProfilePreview(change: AicliProfileChange | null) {
+  return useQuery({
+    queryKey: [...aicliKeys.profilePreview, change],
+    queryFn: () =>
+      change
+        ? aicliApi.previewProfileChange(change)
+        : Promise.reject(new Error("No model plan selected")),
+    enabled: change !== null,
+    retry: false,
+  });
+}
+
+export function useAicliCommitProfileChange() {
+  const invalidate = useInvalidateProfiles();
+  return useMutation({
+    mutationFn: ({
+      change,
+      version,
+    }: {
+      change: AicliProfileChange;
+      version: string;
+    }) => aicliApi.commitProfileChange(change, version),
+    onSuccess: invalidate,
+  });
 }
 
 /** 保存（新建或更新）。revision 冲突时后端返回 revision_conflict。 */

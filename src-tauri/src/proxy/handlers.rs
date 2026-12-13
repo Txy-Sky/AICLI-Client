@@ -99,7 +99,14 @@ fn aicli_model_list(
     envelope: &AppType,
     headers: &axum::http::HeaderMap,
 ) -> Result<axum::response::Response, ProxyError> {
-    let Some(models) = crate::aicli::resolver::list_models(&state.aicli, app, headers)
+    let protocol = if matches!(envelope, AppType::Claude | AppType::ClaudeDesktop) {
+        "anthropic"
+    } else if crate::aicli::tier::is_tier2(app) {
+        "openai"
+    } else {
+        "openai-response"
+    };
+    let Some(models) = crate::aicli::resolver::list_models(&state.aicli, app, headers, protocol)
         .map_err(|_| ProxyError::Internal("AICLI model discovery unavailable".into()))?
     else {
         return Ok(route_miss_response(

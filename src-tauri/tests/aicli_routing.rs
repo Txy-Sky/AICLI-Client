@@ -882,7 +882,7 @@ async fn app_client_entries_route_every_client_and_protocol_and_log_the_client()
 async fn app_client_models_use_the_requested_envelope_without_tier_one_aliases() {
     let f = Fixture::new(true).await;
     let gateway = routing_support::get_or_create_gateway_token(&f.db).unwrap();
-    for client in APP_CLIENTS {
+    for client in APP_CLIENTS.into_iter().filter(|client| *client != "agy") {
         for (query, anthropic) in [("", false), ("?limit=1000", true)] {
             let response = f
                 .client()
@@ -905,6 +905,16 @@ async fn app_client_models_use_the_requested_envelope_without_tier_one_aliases()
             }
         }
     }
+    let response = f
+        .client()
+        .get(format!("{}/app/agy/v1/models", f.origin))
+        .header("x-api-key", &gateway)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["data"], json!([]));
     assert!(f.capture.lock().unwrap().is_empty());
     f.stop().await;
 }

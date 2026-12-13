@@ -163,7 +163,7 @@ mod tests {
         let before_log = rows(&conn, "SELECT * FROM proxy_request_logs");
         let before_settings = rows(&conn, "SELECT * FROM settings");
         Database::apply_schema_migrations_on_conn(&conn).unwrap();
-        assert_eq!(Database::get_user_version(&conn).unwrap(), 25);
+        assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
         let after = rows(&conn, "SELECT * FROM proxy_request_logs");
         assert_eq!(&after[0][..before_log[0].len()], before_log[0]);
         assert_eq!(&after[0][before_log[0].len()..], vec![Value::Null; 6]);

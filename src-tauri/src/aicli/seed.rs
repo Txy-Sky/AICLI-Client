@@ -67,22 +67,31 @@ pub fn init(db: &Database) -> Result<usize, AppError> {
 /// save this request-specific clone: credentials are injected later in memory.
 pub fn clone_for(app: &AppType, line_id: &str, wire: &str) -> Result<Provider, AppError> {
     let mut provider = base_provider(app, line_id)?;
-    let format = match (app, wire) {
-        (AppType::Claude | AppType::ClaudeDesktop, "anthropic") => "anthropic",
-        (AppType::Claude | AppType::ClaudeDesktop, "openai") => "openai_chat",
-        (AppType::Claude | AppType::ClaudeDesktop, "openai-response") => "openai_responses",
-        (AppType::Claude | AppType::ClaudeDesktop, "gemini") => "gemini_native",
-        (AppType::Codex | AppType::GrokBuild, "anthropic") => "anthropic",
-        (AppType::Codex | AppType::GrokBuild, "openai") => "openai_chat",
-        (AppType::Codex | AppType::GrokBuild, "openai-response") => "openai_responses",
-        (AppType::Gemini, "gemini") => "gemini_native",
-        _ => return Err(AppError::Config("Unsupported AICLI app/wire pair".into())),
-    };
+    let format = wire_format(app, wire)
+        .ok_or_else(|| AppError::Config("Unsupported AICLI app/wire pair".into()))?;
     provider.meta = Some(ProviderMeta {
         api_format: Some(format.into()),
         ..Default::default()
     });
     Ok(provider)
+}
+
+pub(crate) fn supports_wire(app: &AppType, wire: &str) -> bool {
+    wire_format(app, wire).is_some()
+}
+
+fn wire_format(app: &AppType, wire: &str) -> Option<&'static str> {
+    match (app, wire) {
+        (AppType::Claude | AppType::ClaudeDesktop, "anthropic") => Some("anthropic"),
+        (AppType::Claude | AppType::ClaudeDesktop, "openai") => Some("openai_chat"),
+        (AppType::Claude | AppType::ClaudeDesktop, "openai-response") => Some("openai_responses"),
+        (AppType::Claude | AppType::ClaudeDesktop, "gemini") => Some("gemini_native"),
+        (AppType::Codex | AppType::GrokBuild, "anthropic") => Some("anthropic"),
+        (AppType::Codex | AppType::GrokBuild, "openai") => Some("openai_chat"),
+        (AppType::Codex | AppType::GrokBuild, "openai-response") => Some("openai_responses"),
+        (AppType::Gemini, "gemini") => Some("gemini_native"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

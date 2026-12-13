@@ -38,6 +38,9 @@ use crate::app_config::AppType;
 use crate::database::Database;
 use crate::store::AppState;
 
+mod profile_changes;
+pub use profile_changes::*;
+
 // ---------------------------------------------------------------------------
 // Error surface: a stable machine code per failure so the frontend can react
 // (for example the cc-switch confirmation dialog) without string matching.
@@ -625,6 +628,7 @@ pub struct AicliServices {
     probe: ProbeFn,
     ensure_proxy: EnsureProxyFn,
     runtime_refresh: RuntimeRefreshFn,
+    profile_operation: tokio::sync::Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -741,6 +745,7 @@ impl AicliServices {
                 probe,
                 ensure_proxy,
                 runtime_refresh,
+                profile_operation: Default::default(),
                 inner: Mutex::new(Inner {
                     key: None,
                     cache: None,
